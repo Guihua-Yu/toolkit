@@ -37,7 +37,7 @@ function WorkbenchModelPicker({ disabled }) {
     })
     return () => abort.abort()
   }, [])
-  const options = [{ key: '', label: '默认模型' }, ...(directory?.models || [])]
+  const options = [{ key: '', label: 'Default model' }, ...(directory?.models || [])]
   const selected = options.find(option => option.key === choice) || { key: choice, label: choice }
   const effortText = effectiveLevel(selected)
   const selectionText = [selected.label, effortText].filter(Boolean).join(' ')
@@ -92,7 +92,7 @@ function WorkbenchModelPicker({ disabled }) {
   return I.jsxs(I.Fragment, {
     children: [
       I.jsx('button', {
-        ref: trigger, type: 'button', disabled, 'aria-label': `AI 模型：${selectionText}`,
+        ref: trigger, type: 'button', disabled, 'aria-label': `AI model: ${selectionText}`,
         'aria-haspopup': 'listbox', 'aria-controls': menuId, title: selectionText,
         onClick: openMenu,
         style: { display: 'inline-flex', alignItems: 'baseline', gap: 5, flex: '0 1 auto', minWidth: 0, marginInlineEnd: 12, whiteSpace: 'nowrap', border: 0, borderRadius: 4, padding: '3px 6px', color: 'inherit', background: 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
@@ -102,7 +102,7 @@ function WorkbenchModelPicker({ disabled }) {
         ],
       }),
       I.jsx('div', {
-        ref: menu, id: menuId, popover: 'auto', role: 'listbox', 'aria-label': 'AI 模型',
+        ref: menu, id: menuId, popover: 'auto', role: 'listbox', 'aria-label': 'AI model',
         onToggle: event => {
           if (event.target !== event.currentTarget) return
           const opened = event.currentTarget.matches(':popover-open')

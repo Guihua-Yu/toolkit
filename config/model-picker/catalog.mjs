@@ -8,7 +8,7 @@ let pending
 function sources() {
   const gateway = Settings.workbenchAi
   return [
-    { key: 'gateway', label: '已配置网关', url: gateway.baseURL, token: gateway.apiKey, provider: getProvider, request: getGatewayFetch() },
+    { key: 'gateway', label: 'Configured gateway', url: gateway.baseURL, token: gateway.apiKey, provider: getProvider, request: getGatewayFetch() },
     { key: 'ollama', label: 'Ollama', url: 'http://host.docker.internal:11434/v1' },
     { key: 'lmstudio', label: 'LM Studio', url: 'http://host.docker.internal:1234/v1' },
   ].filter((source, index, entries) =>
