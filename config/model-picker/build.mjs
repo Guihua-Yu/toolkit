@@ -46,6 +46,11 @@ const componentStart = bundle.lastIndexOf('const ', bundle.indexOf('new Mt.rL({a
 const anchor = 'var Sn=n(86574),En=n.n(Sn);'
 if (componentStart < insertion) throw new Error('Unexpected module layout')
 bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + anchor)
+const settingsAnchor = 'settingsTabs:r}=e;return(0,I.jsx)(zn.A,{transition:!1,onSelect:n,activeKey:t??void 0,id:"ide-settings-tabs"'
+const assistantEntry = '{key:"workbench-api",title:"AI assistant",icon:"auto_awesome",sections:[{key:"connection",title:"Connection",settings:[{key:"local-api",component:(0,I.jsx)(WorkbenchApiSettings,{})}]}]}'
+bundle = replaceOnce(bundle, settingsAnchor, settingsAnchor.replace(';return', `;if((0,ut.A)("ol-ExposedSettings")?.aiAvailable){const accountIndex=r.findIndex(entry=>entry.key==="account_settings");r=r.slice();r.splice(accountIndex<0?r.length:accountIndex,0,${assistantEntry})}return`))
+const settingsButtonIcon = 'as:"button",children:[(0,I.jsx)(Pe.A,{className:"ide-settings-tab-link-icon",type:t.icon,unfilled:!0})'
+bundle = replaceOnce(bundle, settingsButtonIcon, settingsButtonIcon.replace('unfilled:!0', 'unfilled:t.key!=="workbench-api"'))
 bundle = replaceOnce(bundle, 'messageId:s,messages:n.slice(o)', 'messageId:s,modelSelection:workbenchSelection||undefined,reasoningEffort:workbenchEfforts.get(workbenchSelection)||undefined,messages:n.slice(o)')
 new Script(bundle)
 const name = `ide-${createHash('sha256').update(bundle).digest('hex').slice(0, 20)}.js`

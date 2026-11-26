@@ -9,6 +9,7 @@ function sources() {
   const gateway = Settings.workbenchAi
   return [
     { key: 'gateway', label: 'Configured gateway', url: gateway.baseURL, token: gateway.apiKey, provider: getProvider, request: getGatewayFetch() },
+    { key: 'magpie', label: 'Magpie', url: 'http://host.docker.internal:3425/v1' },
     { key: 'ollama', label: 'Ollama', url: 'http://host.docker.internal:11434/v1' },
     { key: 'lmstudio', label: 'LM Studio', url: 'http://host.docker.internal:1234/v1' },
   ].filter((source, index, entries) =>
@@ -42,8 +43,8 @@ async function discover(source) {
   })
 }
 
-export async function catalog() {
-  if (snapshot && Date.now() < snapshot.expires) return snapshot.entries
+export async function catalog(refresh = false) {
+  if (!refresh && snapshot && Date.now() < snapshot.expires) return snapshot.entries
   pending ??= Promise.allSettled(sources().map(discover)).then(results => {
     const entries = results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
     snapshot = { entries, expires: Date.now() + (entries.length ? 30000 : 5000) }
@@ -53,8 +54,14 @@ export async function catalog() {
 }
 
 export async function listModels(req, res) {
-  const entries = await catalog()
+  const entries = await catalog(req.query.refresh === '1')
   res.set('Cache-Control', 'private, no-store').json({
+    sources: sources().map(source => {
+      const url = new URL(source.url)
+      const local = ['host.docker.internal', 'localhost', '127.0.0.1'].includes(url.hostname)
+      if (local) url.hostname = '127.0.0.1'
+      return { key: source.key, label: source.label, endpoint: local ? `${url.origin}${url.pathname.replace(/\/+$/, '')}/models` : null }
+    }),
     defaultModel: Settings.workbenchAi.model,
     models: entries.map(({ key, source, id, label, levels, defaultLevel }) => ({ key, source, id, label, levels, defaultLevel })),
   })

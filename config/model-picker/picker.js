@@ -7,6 +7,59 @@ try { workbenchEfforts = new Map(JSON.parse(localStorage.getItem(effortStorageKe
 const effortHelp = 'Controls how much time and quota the model spends reasoning before it responds. Higher effort can improve accuracy on difficult tasks, but may take longer and use more quota.'
 const levelName = level => level ? level[0].toUpperCase() + level.slice(1) : ''
 const effectiveLevel = model => levelName(workbenchEfforts.get(model.key) || model.defaultLevel)
+const preferredEndpoint = 'http://127.0.0.1:3425/v1/models'
+const sourceStorageKey = 'ayakaleaf.workbench.source'
+function preferredSource(directory) {
+  let saved
+  try { saved = localStorage.getItem(sourceStorageKey) } catch {}
+  return directory.sources.find(source => source.key === saved) ||
+    directory.sources.find(source => source.endpoint === preferredEndpoint) || directory.sources[0]
+}
+async function readModelDirectory(signal, refresh = false) {
+  const response = await fetch(refresh ? '/workbench/models?refresh=1' : '/workbench/models', { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error('Model directory unavailable')
+  return response.json()
+}
+function WorkbenchApiSettings() {
+  const [directory, setDirectory] = C.useState(null)
+  const [sourceKey, setSourceKey] = C.useState('')
+  const [status, setStatus] = C.useState('Loading endpoints…')
+  const [busy, setBusy] = C.useState(false)
+  C.useEffect(() => {
+    const abort = new AbortController()
+    readModelDirectory(abort.signal).then(data => {
+      if (abort.signal.aborted) return
+      setDirectory(data)
+      setSourceKey(preferredSource(data).key)
+      setStatus('')
+    }).catch(() => { if (!abort.signal.aborted) setStatus('Could not load endpoints. Reopen Settings to retry.') })
+    return () => abort.abort()
+  }, [])
+  async function apply() {
+    setBusy(true)
+    try {
+      const data = await readModelDirectory(undefined, true)
+      const models = data.models.filter(model => model.key.startsWith(sourceKey + ':'))
+      if (!models.length) { setStatus('No models available. Check that the local API is running.'); return }
+      localStorage.setItem(sourceStorageKey, sourceKey)
+      if (!models.some(model => model.key === workbenchSelection)) {
+        workbenchSelection = sourceKey === 'gateway' ? '' : models[0].key
+        localStorage.setItem(pickerStorageKey, workbenchSelection)
+      }
+      window.dispatchEvent(new CustomEvent('workbench-api-changed', { detail: data }))
+      setStatus(`Connected · ${models.length} models available`)
+    } catch { setStatus('Could not apply this endpoint.') }
+    finally { setBusy(false) }
+  }
+  return I.jsxs('div', { className: 'd-flex flex-column gap-2', children: [
+    I.jsx('label', { htmlFor: 'workbench-endpoint', children: 'Model catalog endpoint' }),
+    I.jsx('select', { id: 'workbench-endpoint', className: 'form-select', disabled: !directory || busy, value: sourceKey,
+      onChange: event => { setSourceKey(event.target.value); setStatus('') },
+      children: directory?.sources.map(source => I.jsx('option', { value: source.key, children: source.endpoint || source.label }, source.key)) }),
+    I.jsx('button', { type: 'button', className: 'btn btn-secondary align-self-start', disabled: !directory || busy, onClick: apply, children: busy ? 'Checking…' : 'Test and apply' }),
+    I.jsx('div', { role: 'status', children: status }),
+  ] })
+}
 
 function WorkbenchModelPicker({ disabled }) {
   const [choice, setChoice] = C.useState(workbenchSelection)
@@ -28,16 +81,21 @@ function WorkbenchModelPicker({ disabled }) {
   }
   C.useEffect(() => {
     const abort = new AbortController()
-    fetch('/workbench/models', { signal: abort.signal }).then(async response => {
-      if (!response.ok) throw new Error()
-      const result = await response.json()
-      if (!abort.signal.aborted) setDirectory(result)
-    }).catch(() => {
-      if (!abort.signal.aborted) setDirectory({ models: [] })
-    })
-    return () => abort.abort()
+    function sync(data) {
+      const source = preferredSource(data)
+      const models = data.models.filter(model => model.key.startsWith(source.key + ':'))
+      if (!models.some(model => model.key === workbenchSelection)) {
+        workbenchSelection = source.key === 'gateway' ? '' : models[0]?.key || ''
+      }
+      setChoice(workbenchSelection)
+      setDirectory({ source, models })
+    }
+    const changed = event => sync(event.detail)
+    window.addEventListener('workbench-api-changed', changed)
+    readModelDirectory(abort.signal).then(data => { if (!abort.signal.aborted) sync(data) }).catch(() => {})
+    return () => { abort.abort(); window.removeEventListener('workbench-api-changed', changed) }
   }, [])
-  const options = [{ key: '', label: 'Default model' }, ...(directory?.models || [])]
+  const options = [...(!directory || directory.source.key === 'gateway' ? [{ key: '', label: 'Default model' }] : []), ...(directory?.models || [])]
   const selected = options.find(option => option.key === choice) || { key: choice, label: choice }
   const effortText = effectiveLevel(selected)
   const selectionText = [selected.label, effortText].filter(Boolean).join(' ')
