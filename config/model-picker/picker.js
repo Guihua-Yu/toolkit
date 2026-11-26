@@ -5,7 +5,8 @@ const effortStorageKey = pickerStorageKey + '.efforts'
 let workbenchEfforts = new Map()
 try { workbenchEfforts = new Map(JSON.parse(localStorage.getItem(effortStorageKey) || '[]')) } catch {}
 const effortHelp = '控制模型回答前用于推理的时间和配额。较高档位可能更适合复杂问题，也可能增加等待时间和配额消耗。'
-const levelName = level => level ? level[0].toUpperCase() + level.slice(1) : '使用模型默认值'
+const levelName = level => level ? level[0].toUpperCase() + level.slice(1) : ''
+const effectiveLevel = model => levelName(workbenchEfforts.get(model.key) || model.defaultLevel)
 
 function WorkbenchModelPicker({ disabled }) {
   const [choice, setChoice] = C.useState(workbenchSelection)
@@ -30,6 +31,8 @@ function WorkbenchModelPicker({ disabled }) {
   }, [])
   const options = [{ key: '', label: '默认模型' }, ...(directory?.models || [])]
   const selected = options.find(option => option.key === choice) || { key: choice, label: choice }
+  const effortText = effectiveLevel(selected)
+  const selectionText = [selected.label, effortText].filter(Boolean).join(' ')
   function openMenu() {
     const panel = menu.current
     if (panel.matches(':popover-open')) return panel.hidePopover()
@@ -81,11 +84,14 @@ function WorkbenchModelPicker({ disabled }) {
   return I.jsxs(I.Fragment, {
     children: [
       I.jsx('button', {
-        ref: trigger, type: 'button', disabled, 'aria-label': `AI 模型：${selected.label}`,
-        'aria-haspopup': 'listbox', 'aria-controls': menuId, title: selected.label,
+        ref: trigger, type: 'button', disabled, 'aria-label': `AI 模型：${selectionText}`,
+        'aria-haspopup': 'listbox', 'aria-controls': menuId, title: selectionText,
         onClick: openMenu,
-        style: { maxWidth: 'min(65%, 12rem)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: 0, borderRadius: 4, padding: '3px 6px', color: 'inherit', background: 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
-        children: [selected.label, workbenchEfforts.get(choice)].filter(Boolean).join(' · ') + ' ▾',
+        style: { display: 'inline-flex', alignItems: 'baseline', gap: 5, flex: '0 1 auto', minWidth: 0, marginInlineEnd: 12, whiteSpace: 'nowrap', border: 0, borderRadius: 4, padding: '3px 6px', color: 'inherit', background: 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
+        children: [
+          I.jsx('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }, children: selected.label }, 'model'),
+          effortText && I.jsx('span', { style: { flexShrink: 0, color: 'var(--content-secondary-themed, GrayText)' }, children: effortText }, 'effort'),
+        ],
       }),
       I.jsx('div', {
         ref: menu, id: menuId, popover: 'auto', role: 'listbox', 'aria-label': 'AI 模型',
@@ -116,10 +122,10 @@ function WorkbenchModelPicker({ disabled }) {
               openLevels(option, event.currentTarget, true)
             }
           },
-          onClick: event => option.levels?.length ? openLevels(option, event.currentTarget, true) : choose(option.key),
+          onClick: () => choose(option.key, workbenchEfforts.get(option.key)),
           style: { display: 'block', width: '100%', height: 30, textAlign: 'start', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: 0, borderRadius: 3, padding: '2px 8px', color: 'inherit', background: option.key === choice ? 'var(--bg-light-secondary, #8882)' : 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
           children: option.levels?.length ? [
-            I.jsx('span', { style: { float: 'right', marginLeft: 4 }, children: (workbenchEfforts.get(option.key) || '') + ' ›' }, 'level'),
+            I.jsx('span', { style: { float: 'right', marginLeft: 4 }, onClick: event => { event.stopPropagation(); openLevels(option, event.currentTarget.parentElement, true) }, children: effectiveLevel(option) + ' ›' }, 'level'),
             option.label,
           ] : option.label,
         }, option.key)), I.jsxs('div', {
@@ -150,7 +156,7 @@ function WorkbenchModelPicker({ disabled }) {
             ...(candidate ? ['', ...candidate.levels].map(level => I.jsx('button', {
               type: 'button', role: 'menuitemradio', 'aria-checked': (workbenchEfforts.get(candidate.key) || '') === level,
               style: { display: 'block', width: '100%', height: 30, padding: '2px 8px', color: 'inherit', textAlign: 'start', border: 0, background: 'transparent', font: 'inherit' },
-              onClick: () => choose(candidate.key, level), children: levelName(level) + ((workbenchEfforts.get(candidate.key) || '') === level ? ' ✓' : ''),
+              onClick: () => choose(candidate.key, level), children: (levelName(level) || `Default (${levelName(candidate.defaultLevel)})`) + ((workbenchEfforts.get(candidate.key) || '') === level ? ' ✓' : ''),
             }, level)) : []),
           ],
         }, 'effort-menu')],

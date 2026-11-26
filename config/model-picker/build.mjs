@@ -23,7 +23,7 @@ edit(server + 'WorkbenchController.mjs', '  const toolCallLimit =', `  let chose
     chosenModel = (await catalog()).find(entry => entry.key === req.body.modelSelection)
     if (!chosenModel) return res.status(400).json({ error: 'ai_model_unavailable' })
   }
-  const effort = req.body?.reasoningEffort
+  const effort = req.body?.reasoningEffort ?? chosenModel?.defaultLevel
   if (effort !== undefined && !chosenModel?.levels.includes(effort)) {
     return res.status(400).json({ error: 'unsupported_reasoning_effort' })
   }

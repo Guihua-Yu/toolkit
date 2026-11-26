@@ -35,7 +35,10 @@ async function discover(source) {
     const responses = source.key === 'gateway' && Settings.workbenchAi.apiMode === 'responses'
     const levels = [...new Set(advertised.filter(level => typeof level === 'string' && level.trim() &&
       (!responses || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(level))))]
-    return { key: `${source.key}:${id}`, source: source.label, id, label, provider, levels }
+    const defaultLevel = [entry.default_reasoning_effort, entry.default_reasoning_level,
+      entry.supported_reasoning_levels?.find?.(level => level?.default === true)?.effort,
+      'medium', levels[0]].find(level => levels.includes(level))
+    return { key: `${source.key}:${id}`, source: source.label, id, label, provider, levels, defaultLevel }
   })
 }
 
@@ -53,6 +56,6 @@ export async function listModels(req, res) {
   const entries = await catalog()
   res.set('Cache-Control', 'private, no-store').json({
     defaultModel: Settings.workbenchAi.model,
-    models: entries.map(({ key, source, id, label, levels }) => ({ key, source, id, label, levels })),
+    models: entries.map(({ key, source, id, label, levels, defaultLevel }) => ({ key, source, id, label, levels, defaultLevel })),
   })
 }
