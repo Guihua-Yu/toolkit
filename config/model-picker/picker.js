@@ -1,10 +1,22 @@
 const pickerStorageKey = 'ayakaleaf.workbench.model'
 let workbenchSelection = ''
 try { workbenchSelection = localStorage.getItem(pickerStorageKey) || '' } catch {}
+const effortStorageKey = pickerStorageKey + '.efforts'
+let workbenchEfforts = new Map()
+try { workbenchEfforts = new Map(JSON.parse(localStorage.getItem(effortStorageKey) || '[]')) } catch {}
+const effortHelp = '控制模型回答前用于推理的时间和配额。较高档位可能更适合复杂问题，也可能增加等待时间和配额消耗。'
+const levelName = level => level ? level[0].toUpperCase() + level.slice(1) : '使用模型默认值'
 
 function WorkbenchModelPicker({ disabled }) {
   const [choice, setChoice] = C.useState(workbenchSelection)
   const [directory, setDirectory] = C.useState(null)
+  const trigger = C.useRef(null)
+  const menu = C.useRef(null)
+  const menuId = C.useId()
+  const submenu = C.useRef(null)
+  const origin = C.useRef(null)
+  const [candidate, setCandidate] = C.useState(null)
+  const [help, setHelp] = C.useState(false)
   C.useEffect(() => {
     const abort = new AbortController()
     fetch('/workbench/models', { signal: abort.signal }).then(async response => {
@@ -16,28 +28,133 @@ function WorkbenchModelPicker({ disabled }) {
     })
     return () => abort.abort()
   }, [])
-  const groups = new Map()
-  for (const model of directory?.models || []) {
-    if (!groups.has(model.source)) groups.set(model.source, [])
-    groups.get(model.source).push(I.jsx('option', { value: model.key, children: model.id }, model.key))
+  const options = [{ key: '', label: '默认模型' }, ...(directory?.models || [])]
+  const selected = options.find(option => option.key === choice) || { key: choice, label: choice }
+  function openMenu() {
+    const panel = menu.current
+    if (panel.matches(':popover-open')) return panel.hidePopover()
+    const bounds = trigger.current.getBoundingClientRect()
+    const width = Math.min(270, window.innerWidth - 16)
+    const above = bounds.top >= 196 || bounds.top > window.innerHeight - bounds.bottom
+    Object.assign(panel.style, {
+      width: `${width}px`,
+      left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8))}px`,
+      top: above ? 'auto' : `${bounds.bottom + 4}px`,
+      bottom: above ? `${window.innerHeight - bounds.top + 4}px` : 'auto',
+      maxHeight: `${Math.min(192, Math.max(32, (above ? bounds.top : window.innerHeight - bounds.bottom) - 12))}px`,
+    })
+    panel.showPopover()
+    const active = panel.querySelector('[aria-selected="true"]') || panel.firstElementChild
+    active?.focus()
+    active?.scrollIntoView({ block: 'nearest' })
   }
-  const unavailable = choice && !directory?.models.some(model => model.key === choice)
-  return I.jsxs('select', {
-    'aria-label': 'AI 模型',
-    title: choice || directory?.defaultModel || '默认模型',
-    disabled,
-    value: choice,
-    style: { maxWidth: 'min(70%, 15rem)', minWidth: 0, border: '0', borderRadius: 4, font: 'inherit', fontSize: '0.85em', color: 'inherit', backgroundColor: 'var(--bg-light-primary)', textOverflow: 'ellipsis' },
-    onChange(event) {
-      workbenchSelection = event.target.value
-      setChoice(workbenchSelection)
-      try { localStorage.setItem(pickerStorageKey, workbenchSelection) } catch {}
-    },
+  function closeLevels() {
+    submenu.current?.hidePopover()
+    setHelp(false)
+    setCandidate(null)
+  }
+  function openLevels(option, button, focus) {
+    origin.current = button
+    setCandidate(option)
+    setHelp(false)
+    const panel = submenu.current
+    const bounds = menu.current.getBoundingClientRect()
+    const width = Math.min(210, window.innerWidth - 16)
+    const left = bounds.right + width <= window.innerWidth - 8 ? bounds.right :
+      Math.max(8, bounds.left - width)
+    Object.assign(panel.style, { width: width + 'px', left: left + 'px',
+      top: Math.max(8, Math.min(button.getBoundingClientRect().top, window.innerHeight - Math.min(280, 68 + option.levels.length * 30) - 8)) + 'px' })
+    if (!panel.matches(':popover-open')) panel.showPopover()
+    if (focus) requestAnimationFrame(() => panel.querySelector('[aria-checked="true"]')?.focus())
+  }
+  function choose(key, level) {
+    if (level) workbenchEfforts.set(key, level)
+    else workbenchEfforts.delete(key)
+    try { localStorage.setItem(effortStorageKey, JSON.stringify([...workbenchEfforts])) } catch {}
+    closeLevels()
+    workbenchSelection = key
+    setChoice(key)
+    try { localStorage.setItem(pickerStorageKey, key) } catch {}
+    menu.current.hidePopover()
+    trigger.current.focus()
+  }
+  return I.jsxs(I.Fragment, {
     children: [
-      I.jsx('option', { value: '', children: '默认模型' }),
-      unavailable && I.jsx('option', { value: choice, children: choice }),
-      ...Array.from(groups, ([label, children]) => I.jsx('optgroup', { label, children }, label)),
-      directory && !groups.size && I.jsx('option', { disabled: true, children: '没有可用的模型目录' }),
+      I.jsx('button', {
+        ref: trigger, type: 'button', disabled, 'aria-label': `AI 模型：${selected.label}`,
+        'aria-haspopup': 'listbox', 'aria-controls': menuId, title: selected.label,
+        onClick: openMenu,
+        style: { maxWidth: 'min(65%, 12rem)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: 0, borderRadius: 4, padding: '3px 6px', color: 'inherit', background: 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
+        children: [selected.label, workbenchEfforts.get(choice)].filter(Boolean).join(' · ') + ' ▾',
+      }),
+      I.jsx('div', {
+        ref: menu, id: menuId, popover: 'auto', role: 'listbox', 'aria-label': 'AI 模型',
+        onToggle: event => {
+          if (event.target !== event.currentTarget) return
+          const opened = event.currentTarget.matches(':popover-open')
+          trigger.current?.setAttribute('aria-expanded', String(opened))
+          if (!opened) closeLevels()
+        },
+        onKeyDown(event) {
+          const item = event.target
+          if (submenu.current.contains(item)) return
+          const next = { ArrowDown: item.nextElementSibling?.matches('button') && item.nextElementSibling, ArrowUp: item.previousElementSibling, Home: menu.current.firstElementChild, End: submenu.current.previousElementSibling }
+          if (Object.hasOwn(next, event.key)) {
+            event.preventDefault()
+            if (next[event.key]) next[event.key].focus()
+          }
+          if (event.key === 'Tab') menu.current.hidePopover()
+        },
+        style: { position: 'fixed', inset: 'auto', margin: 0, boxSizing: 'border-box', overflowY: 'auto', overscrollBehavior: 'contain', padding: 3, border: '1px solid var(--border-divider, #aaa)', borderRadius: 6, background: 'var(--bg-light-primary, Canvas)', color: 'inherit', boxShadow: '0 3px 12px #0002' },
+        children: [...options.map(option => I.jsx('button', {
+          type: 'button', role: 'option', tabIndex: -1, 'aria-selected': option.key === choice,
+          title: option.label, 'aria-haspopup': option.levels?.length ? 'menu' : undefined,
+          onMouseEnter: event => option.levels?.length ? openLevels(option, event.currentTarget, false) : closeLevels(),
+          onKeyDown(event) {
+            if (event.key === 'ArrowRight' && option.levels?.length) {
+              event.preventDefault()
+              openLevels(option, event.currentTarget, true)
+            }
+          },
+          onClick: event => option.levels?.length ? openLevels(option, event.currentTarget, true) : choose(option.key),
+          style: { display: 'block', width: '100%', height: 30, textAlign: 'start', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', border: 0, borderRadius: 3, padding: '2px 8px', color: 'inherit', background: option.key === choice ? 'var(--bg-light-secondary, #8882)' : 'transparent', font: 'inherit', fontSize: 'var(--font-size-02)' },
+          children: option.levels?.length ? [
+            I.jsx('span', { style: { float: 'right', marginLeft: 4 }, children: (workbenchEfforts.get(option.key) || '') + ' ›' }, 'level'),
+            option.label,
+          ] : option.label,
+        }, option.key)), I.jsxs('div', {
+          ref: submenu, popover: 'auto', role: 'menu', 'aria-label': 'Thinking effort',
+          style: { position: 'fixed', inset: 'auto', margin: 0, padding: 5, boxSizing: 'border-box', maxHeight: 'min(280px, 90vh)', overflowY: 'auto', color: 'inherit', background: 'var(--bg-light-primary, Canvas)', border: '1px solid var(--border-divider, #aaa)', borderRadius: 6, boxShadow: '0 3px 12px #0002', fontSize: 'var(--font-size-02)' },
+          onKeyDown(event) {
+            if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+              event.preventDefault()
+              closeLevels()
+              origin.current?.focus()
+            }
+            const buttons = [...submenu.current.querySelectorAll('[role="menuitemradio"]')]
+            const index = buttons.indexOf(event.target)
+            if (['ArrowDown', 'ArrowUp', 'End', 'Home'].includes(event.key) && buttons.length) {
+              event.preventDefault()
+              const offset = event.key === 'ArrowDown' ? 1 : -1
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + offset + buttons.length) % buttons.length
+              buttons[next].focus()
+            }
+          },
+          children: [
+            I.jsxs('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px' }, children: [
+              'Thinking effort', I.jsx('button', { type: 'button', 'aria-label': '推理强度说明', 'aria-describedby': help ? menuId + '-help' : undefined,
+                onMouseEnter: () => setHelp(true), onMouseLeave: () => setHelp(false), onFocus: () => setHelp(true), onBlur: () => setHelp(false),
+                onClick: () => setHelp(true), style: { background: 'transparent', color: 'inherit', border: 0, cursor: 'help' }, children: 'ⓘ' }),
+            ] }),
+            help && I.jsx('div', { role: 'tooltip', id: menuId + '-help', style: { padding: '4px 8px' }, children: effortHelp }),
+            ...(candidate ? ['', ...candidate.levels].map(level => I.jsx('button', {
+              type: 'button', role: 'menuitemradio', 'aria-checked': (workbenchEfforts.get(candidate.key) || '') === level,
+              style: { display: 'block', width: '100%', height: 30, padding: '2px 8px', color: 'inherit', textAlign: 'start', border: 0, background: 'transparent', font: 'inherit' },
+              onClick: () => choose(candidate.key, level), children: levelName(level) + ((workbenchEfforts.get(candidate.key) || '') === level ? ' ✓' : ''),
+            }, level)) : []),
+          ],
+        }, 'effort-menu')],
+      }),
     ],
   })
 }

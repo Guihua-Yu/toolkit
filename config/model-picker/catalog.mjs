@@ -24,9 +24,19 @@ async function discover(source) {
   })
   if (!response.ok) throw new Error('Model directory unavailable')
   const { data } = await response.json()
-  const ids = [...new Set(data.map(entry => entry.id).filter(id => typeof id === 'string' && id.length))]
+  const models = new Map(data.filter(entry => typeof entry?.id === 'string' && entry.id.length)
+    .map(entry => [entry.id, entry]))
   const provider = source.provider?.() || createOpenAICompatible({ name: source.key, baseURL })
-  return ids.map(id => ({ key: `${source.key}:${id}`, source: source.label, id, provider }))
+  return Array.from(models, ([id, entry]) => {
+    const label = [entry.magpie_label, entry.label, entry.display_name, entry.displayName, entry.name]
+      .find(value => typeof value === 'string' && value.trim()) || id
+    const advertised = [entry.reasoning_levels, entry.supported_reasoning_levels]
+      .filter(Array.isArray).flat().map(level => typeof level === 'string' ? level : level?.effort)
+    const responses = source.key === 'gateway' && Settings.workbenchAi.apiMode === 'responses'
+    const levels = [...new Set(advertised.filter(level => typeof level === 'string' && level.trim() &&
+      (!responses || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(level))))]
+    return { key: `${source.key}:${id}`, source: source.label, id, label, provider, levels }
+  })
 }
 
 export async function catalog() {
@@ -43,6 +53,6 @@ export async function listModels(req, res) {
   const entries = await catalog()
   res.set('Cache-Control', 'private, no-store').json({
     defaultModel: Settings.workbenchAi.model,
-    models: entries.map(({ key, source, id }) => ({ key, source, id })),
+    models: entries.map(({ key, source, id, label, levels }) => ({ key, source, id, label, levels })),
   })
 }

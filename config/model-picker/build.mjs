@@ -23,8 +23,16 @@ edit(server + 'WorkbenchController.mjs', '  const toolCallLimit =', `  let chose
     chosenModel = (await catalog()).find(entry => entry.key === req.body.modelSelection)
     if (!chosenModel) return res.status(400).json({ error: 'ai_model_unavailable' })
   }
+  const effort = req.body?.reasoningEffort
+  if (effort !== undefined && !chosenModel?.levels.includes(effort)) {
+    return res.status(400).json({ error: 'unsupported_reasoning_effort' })
+  }
   const toolCallLimit =`)
 edit(server + 'WorkbenchController.mjs', 'getProvider()(resolvedModel)', 'chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)')
+edit(server + 'WorkbenchController.mjs', '    const result = streamText({', `    const languageModel = chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)
+    const result = streamText({
+      providerOptions: effort ? { [languageModel.provider.split('.')[0]]: { reasoningEffort: effort } } : undefined,`)
+edit(server + 'WorkbenchController.mjs', 'model: chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)', 'model: languageModel')
 
 const original = 'ide-48473ebb1ad7e3b5dc2b.js'
 let bundle = read('public/js/pages/' + original)
@@ -38,7 +46,7 @@ const componentStart = bundle.lastIndexOf('const ', bundle.indexOf('new Mt.rL({a
 const anchor = 'var Sn=n(86574),En=n.n(Sn);'
 if (componentStart < insertion) throw new Error('Unexpected module layout')
 bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + anchor)
-bundle = replaceOnce(bundle, 'messageId:s,messages:n.slice(o)', 'messageId:s,modelSelection:workbenchSelection||undefined,messages:n.slice(o)')
+bundle = replaceOnce(bundle, 'messageId:s,messages:n.slice(o)', 'messageId:s,modelSelection:workbenchSelection||undefined,reasoningEffort:workbenchEfforts.get(workbenchSelection)||undefined,messages:n.slice(o)')
 new Script(bundle)
 const name = `ide-${createHash('sha256').update(bundle).digest('hex').slice(0, 20)}.js`
 writeFileSync('public/js/pages/' + name, bundle)
