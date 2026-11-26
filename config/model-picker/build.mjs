@@ -21,7 +21,7 @@ edit(server + 'WorkbenchRouter.mjs', "    webRouter.post(", `    webRouter.get('
     webRouter.get('/workbench/models', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(listModels))
     webRouter.post(`)
 edit(server + 'WorkbenchController.mjs', 'async function chat(req, res) {', `import { catalog } from './LocalModelCatalog.mjs'
-import { hasDefaultModel } from './LocalConnection.mjs'
+import { hasDefaultModel, defaultEffort } from './LocalConnection.mjs'
 async function chat(req, res) {`)
 edit(server + 'WorkbenchController.mjs', '  const toolCallLimit =', `  let chosenModel
   if (req.body?.modelSelection) {
@@ -36,7 +36,8 @@ edit(server + 'WorkbenchController.mjs', '  const toolCallLimit =', `  let chose
 edit(server + 'WorkbenchController.mjs', 'getProvider()(resolvedModel)', 'chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)')
 edit(server + 'WorkbenchController.mjs', '    const result = streamText({', `    const languageModel = chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)
     const result = streamText({
-      providerOptions: effort ? { [languageModel.provider.split('.')[0]]: { reasoningEffort: effort } } : undefined,`)
+      providerOptions: appliedEffort ? { [languageModel.provider.split('.')[0]]: { reasoningEffort: appliedEffort } } : undefined,`)
+edit(server + 'WorkbenchController.mjs', '    const result = streamText({', '    const appliedEffort = chosenModel ? effort : defaultEffort(resolvedModel)\n    const result = streamText({')
 edit(server + 'WorkbenchController.mjs', 'model: chosenModel ? chosenModel.provider(chosenModel.id) : getProvider()(resolvedModel)', 'model: languageModel')
 
 const original = 'ide-48473ebb1ad7e3b5dc2b.js'

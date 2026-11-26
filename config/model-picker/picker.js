@@ -64,6 +64,7 @@ function WorkbenchConnectionTest() {
 function WorkbenchApiSettings() {
   const [form, setForm] = C.useState(null)
   const [status, message] = C.useState('Loading…')
+  const [catalogStatus, catalogMessage] = C.useState('')
   const [busy, setBusy] = C.useState(false)
   C.useEffect(() => {
     const controller = new AbortController()
@@ -73,37 +74,55 @@ function WorkbenchApiSettings() {
     }).catch(() => { if (!controller.signal.aborted) message('Could not load the connection. Please try again.') })
     return () => controller.abort()
   }, [])
-  const update = (name, value) => setForm(old => ({...old, [name]: value}))
+  const update = (name, value) => {
+    if (name === 'catalogUrl') catalogMessage(''); else message('')
+    setForm(old => ({...old, [name]: value}))
+  }
   async function save(event) {
     event.preventDefault()
+    const testing = event.nativeEvent.submitter?.value === 'test'
     const urlField = event.currentTarget.elements.namedItem('aya-default-url')
     const modelField = event.currentTarget.elements.namedItem('aya-default-model')
     if (!form.url.trim()) { urlField.focus(); message('Please enter the default model API URL.'); return }
     if (urlField.validity.typeMismatch || !/^https?:\/\//i.test(form.url)) { urlField.focus(); message('Please enter a valid HTTP or HTTPS URL.'); return }
     if (!form.model.trim()) { modelField.focus(); message('Please enter the default model ID.'); return }
-    setBusy(true)
+    setBusy(testing ? 'test' : 'save')
+    message('')
     try {
-      const response = await fetch('/workbench/connection', { method:'POST', headers:{'Content-Type':'application/json','X-Csrf-Token':(0,ut.A)('ol-csrfToken')}, body:JSON.stringify(form) })
+      const {url, model, key, protocol, reasoningEffort} = form
+      const response = await fetch('/workbench/connection', { method:'POST', headers:{'Content-Type':'application/json','X-Csrf-Token':(0,ut.A)('ol-csrfToken')}, body:JSON.stringify({url,model,key,protocol,reasoningEffort,section:testing ? 'test' : 'default'}) })
+      if (!response.ok && (await response.clone().json().catch(() => ({}))).error === 'invalid_effort') { message('Enter a supported reasoning effort for this protocol, or leave it blank.'); return }
+      if (testing) {
+        if (response.status === 204) { message('✓ Model replied. Click “Save and apply” to use this model.'); return }
+        const {error} = await response.json().catch(() => ({}))
+        message(error === 'auth_required' ? 'Authentication failed. Check the key and model access.' : error === 'no_reply' ? 'The model returned no text within the test budget.' : 'Test failed. Check the API URL, key, model ID and protocol.')
+        return
+      }
       if (!response.ok) { message('Could not save. Check the URL, model ID and key for this endpoint.'); return }
       const saved = await response.json()
       setForm(old => ({...saved,key:'',catalogUrl:old.catalogUrl}))
+      window.dispatchEvent(new CustomEvent('workbench-default-model-changed', {detail:{defaultModel:saved.model,defaultEffort:saved.reasoningEffort}}))
       message('Default model saved.')
-    } catch { message('Could not save the default model. Please try again.') } finally { setBusy(false) }
+    } catch { message(testing ? 'Could not complete the test. No settings were saved.' : 'Could not save the default model. Please try again.') } finally { setBusy(false) }
   }
   if (!form) return I.jsx('div',{role:'status',className:'ide-setting ide-setting-description',children:status})
   async function saveCatalog() {
-    setBusy(true)
+    setBusy('catalog')
+    catalogMessage('Checking the model catalog…')
     try {
       const response = await fetch('/workbench/connection', {method:'POST',headers:{'Content-Type':'application/json','X-Csrf-Token':(0,ut.A)('ol-csrfToken')},body:JSON.stringify({section:'catalog',catalogUrl:form.catalogUrl})})
-      if (!response.ok) { message('Enter a local HTTP or HTTPS model catalog URL.'); return }
-      const saved = await response.json()
-      update('catalogUrl',saved.catalogUrl)
-      const directory = await readModelDirectory(undefined,true)
+      if (!response.ok) {
+        const {error} = await response.json().catch(() => ({}))
+        const reasons = {invalid_url:'Enter a local HTTP or HTTPS catalog URL.', auth_required:'Authentication required. Check access in your local gateway.', empty_catalog:'Connected, but the model catalog is empty.', invalid_catalog:'The endpoint did not return a valid model catalog.', connection_failed:'Could not connect to the model catalog.', save_failed:'The catalog was verified but could not be saved.'}
+        catalogMessage((reasons[error] || 'Could not apply the model catalog.') + ' The saved URL is unchanged.'); return
+      }
+      const {catalogUrl,directory} = await response.json()
+      update('catalogUrl',catalogUrl)
       window.dispatchEvent(new CustomEvent('workbench-api-changed',{detail:directory}))
-      message(`Local catalog saved. ${directory.models.length} models available.`)
-    } catch { message('Could not complete the catalog update. Please try again.') } finally { setBusy(false) }
+      catalogMessage(`Local catalog saved. ${directory.models.length} models available.`)
+    } catch { catalogMessage('Could not confirm the catalog update. Reopen Settings to check the saved URL.') } finally { setBusy(false) }
   }
-  const controlStyle = { fontSize: 'var(--font-size-02)', width: 'min(35ch, 100%)', minWidth: 0 }
+  const controlStyle = { fontSize: 'var(--font-size-02)', width: '29ch', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' }
   function row(label, name, children, description) {
     return I.jsx(Pd, {label, controlId:'aya-default-' + name, description, children}, name)
   }
@@ -115,17 +134,23 @@ function WorkbenchApiSettings() {
     field('Default model API URL','url','url',{required:true,placeholder:'https://api.example.com/v1'}),
     field('API key','key','password',{autoComplete:'new-password'}),
     field('Default model ID','model','text',{required:true}),
+    field('Reasoning effort','reasoningEffort','text',{placeholder:'Provider default',maxLength:32}),
     row('API protocol','protocol',I.jsx('select',{id:'aya-default-protocol',className:'form-select form-select-sm ide-dropdown-setting-wide',style:controlStyle,disabled:busy,value:form.protocol,onChange:event=>update('protocol',event.target.value),children:[I.jsx('option',{value:'chat',children:'Chat Completions'},'chat'),I.jsx('option',{value:'responses',children:'Responses API'},'responses')]})),
-    row('Default model','save',I.jsx('button',{id:'aya-default-save',type:'submit',disabled:busy,className:'btn btn-secondary btn-sm',children:busy?'Saving…':'Save and apply'}),'Applies when Default model is selected.'),
+    row('Default model','save',I.jsxs('div',{className:'d-flex flex-wrap gap-2',children:[
+      I.jsx('button',{id:'aya-default-save',type:'submit',disabled:!!busy,className:'btn btn-secondary btn-sm',children:busy==='save'?'Saving…':'Save and apply'}),
+      I.jsx('button',{type:'submit',value:'test',disabled:!!busy,className:'btn btn-secondary btn-sm',children:busy==='test'?'Testing…':'Test'})
+    ]}),'Test sends a short prompt without saving. API charges may apply.'),
+    status && I.jsx('div',{className:'ide-setting ide-setting-description',role:'status',children:status}),
     I.jsx('div',{className:'ide-settings-section-title',children:'Local models'}),
-    field('Model catalog URL','catalogUrl','text',{list:'aya-endpoints'}),
+    field('Model catalog URL','catalogUrl','text',{list:'aya-endpoints',onKeyDown:event=>{if(event.key==='Enter' && !event.nativeEvent.isComposing){event.preventDefault();if(!busy)saveCatalog()}}}),
     I.jsx('datalist',{id:'aya-endpoints',children:presets.map(value=>I.jsx('option',{value},value))}),
-    row('Local model list','catalog-save',I.jsx('button',{id:'aya-default-catalog-save',type:'button',onClick:saveCatalog,disabled:busy,className:'btn btn-secondary btn-sm',children:'Save and refresh'}),'Loads the other models shown in the chat picker.'),
-    status && I.jsx('div',{className:'ide-setting ide-setting-description',role:'status',children:status})
+    row('Local model list','catalog-save',I.jsx('button',{id:'aya-default-catalog-save',type:'button',onClick:saveCatalog,disabled:!!busy,className:'btn btn-secondary btn-sm',children:busy==='catalog'?'Checking…':'Save and refresh'}),'Loads the other models shown in the chat picker.'),
+    catalogStatus && I.jsx('div',{className:'ide-setting ide-setting-description',role:'status',children:catalogStatus})
   ]})
 }
 
 function WorkbenchModelPicker({ disabled }) {
+  const [defaults, setDefaults] = C.useState(null)
   const [choice, setChoice] = C.useState(workbenchSelection)
   const [directory, setDirectory] = C.useState(null)
   const trigger = C.useRef(null)
@@ -154,12 +179,15 @@ function WorkbenchModelPicker({ disabled }) {
       setChoice(workbenchSelection)
       setDirectory({ source, models })
     }
-    const changed = event => sync(event.detail)
+    const changed = event => { sync(event.detail); setDefaults(event.detail) }
+    const saved = event => setDefaults(event.detail)
+    window.addEventListener('workbench-default-model-changed', saved)
     window.addEventListener('workbench-api-changed', changed)
-    readModelDirectory(abort.signal).then(data => { if (!abort.signal.aborted) sync(data) }).catch(() => {})
-    return () => { abort.abort(); window.removeEventListener('workbench-api-changed', changed) }
+    readModelDirectory(abort.signal).then(data => { if (!abort.signal.aborted) { sync(data); setDefaults(current => current || data) } }).catch(() => {})
+    return () => { abort.abort(); window.removeEventListener('workbench-api-changed', changed); window.removeEventListener('workbench-default-model-changed', saved) }
   }, [])
-  const options = [...(!directory || directory.source.key === 'gateway' ? [{ key: '', label: 'Default model' }] : []), ...(directory?.models || [])]
+  const defaultLabel = defaults?.defaultModel ? `Default model (${defaults.defaultModel})` : 'Default model'
+  const options = [...(!directory || directory.source.key === 'gateway' ? [{ key: '', label: defaultLabel, defaultLevel:defaults?.defaultEffort }] : []), ...(directory?.models || [])]
   const selected = options.find(option => option.key === choice) || { key: choice, label: choice }
   const effortText = effectiveLevel(selected)
   const selectionText = [selected.label, effortText].filter(Boolean).join(' ')
@@ -257,7 +285,7 @@ function WorkbenchModelPicker({ disabled }) {
           children: option.levels?.length ? [
             I.jsx('span', { style: { float: 'right', marginLeft: 4 }, onClick: event => { event.stopPropagation(); openLevels(option, event.currentTarget.parentElement, true) }, children: effectiveLevel(option) + ' ›' }, 'level'),
             option.label,
-          ] : option.label,
+          ] : !option.key && option.defaultLevel ? [I.jsx('span',{style:{float:'right',marginLeft:4,color:'var(--content-secondary-themed, GrayText)'},children:levelName(option.defaultLevel)},'effort'), option.label] : option.label,
         }, option.key)), I.jsxs('div', {
           ref: submenu, popover: 'auto', role: 'menu', 'aria-label': 'Thinking effort',
           style: { position: 'fixed', inset: 'auto', margin: 0, padding: 5, boxSizing: 'border-box', maxHeight: 'min(280px, 90vh)', overflowY: 'auto', color: 'inherit', background: 'var(--bg-light-primary, Canvas)', border: '1px solid var(--border-divider, #aaa)', borderRadius: 6, boxShadow: '0 3px 12px #0002', fontSize: 'var(--font-size-02)' },

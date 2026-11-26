@@ -1,4 +1,5 @@
 import Settings from '@overleaf/settings'
+import { hasDefaultModel, defaultEffort } from './LocalConnection.mjs'
 import fs from 'node:fs'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { getProvider, getGatewayFetch } from './WorkbenchAiClient.mjs'
@@ -13,17 +14,26 @@ const catalogFile = '/var/lib/overleaf/data/ai-local-model-catalog-url'
 const defaultUrl = 'http://127.0.0.1:3425/v1/models'
 let initialGateway
 export function localCatalogUrl() { return catalogGateway.url.replace('host.docker.internal', '127.0.0.1') + '/models' }
-export function setLocalCatalog(input, save = true) {
+function candidateGateway(input) {
   const url = new URL(input)
   if (!['127.0.0.1','localhost','[::1]','host.docker.internal'].includes(url.hostname) || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid local URL')
   url.hostname = 'host.docker.internal'
   const base = url.href.replace(/\/+$/, '').replace(/\/models$/, '')
-  if (save) {
-    fs.writeFileSync(catalogFile + '.tmp', base + '/models', {mode:0o600})
+  return initialGateway.url?.replace(/\/+$/, '') === base ? {...initialGateway, url:base} : { key:'gateway', label:'Local gateway', url:base, apiMode:'chat' }
+}
+export async function verifyAndSaveCatalog(input) {
+  let candidate
+  try { candidate = candidateGateway(input) } catch { throw Error('invalid_url') }
+  const entries = await discover(candidate)
+  if (!entries.length) throw Error('empty_catalog')
+  try {
+    fs.writeFileSync(catalogFile + '.tmp', candidate.url + '/models', {mode:0o600})
     fs.renameSync(catalogFile + '.tmp', catalogFile)
-  }
-  catalogGateway = initialGateway.url?.replace(/\/+$/, '') === base ? initialGateway : { key:'gateway', label:'Local gateway', url:base, apiMode:'chat' }
+  } catch { throw Error('save_failed') }
+  catalogGateway = candidate
   invalidateCatalog()
+  snapshot = { entries, expires:Date.now() + 30000 }
+  return directory(entries)
 }
 export function captureCatalogGateway() {
   const gateway = Settings.workbenchAi
@@ -31,7 +41,8 @@ export function captureCatalogGateway() {
   initialGateway = { key: 'gateway', label: 'Configured gateway', url: gateway.baseURL, token: gateway.apiKey, provider: () => provider, request: getGatewayFetch(), apiMode: gateway.apiMode }
   let endpoint = defaultUrl
   try { endpoint = fs.readFileSync(catalogFile, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error }
-  setLocalCatalog(endpoint, false)
+  catalogGateway = candidateGateway(endpoint)
+  invalidateCatalog()
 }
 function sources() {
   return [catalogGateway]
@@ -44,8 +55,10 @@ async function discover(source) {
     redirect: 'error',
     signal: AbortSignal.timeout(3500),
   })
-  if (!response.ok) throw new Error('Model directory unavailable')
-  const { data } = await response.json()
+  if (response.status === 401 || response.status === 403) throw Error('auth_required')
+  if (!response.ok) throw Error('connection_failed')
+  const data = (await response.json().catch(() => null))?.data
+  if (!Array.isArray(data) || data.some(entry => typeof entry?.id !== 'string' || !entry.id.trim())) throw Error('invalid_catalog')
   const models = new Map(data.filter(entry => typeof entry?.id === 'string' && entry.id.length)
     .map(entry => [entry.id, entry]))
   const provider = source.provider?.() || createOpenAICompatible({ name: source.key, baseURL })
@@ -77,14 +90,18 @@ export async function catalog(refresh = false) {
 
 export async function listModels(req, res) {
   const entries = await catalog(req.query.refresh === '1')
-  res.set('Cache-Control', 'private, no-store').json({
+  res.set('Cache-Control', 'private, no-store').json(directory(entries))
+}
+function directory(entries) {
+  return {
     sources: sources().map(source => {
       const url = new URL(source.url)
       const local = ['host.docker.internal', 'localhost', '127.0.0.1'].includes(url.hostname)
       if (local) url.hostname = '127.0.0.1'
       return { key: source.key, label: source.label, endpoint: local ? `${url.origin}${url.pathname.replace(/\/+$/, '')}/models` : null }
     }),
-    defaultModel: Settings.workbenchAi.model,
+    defaultModel: hasDefaultModel() ? Settings.workbenchAi.model : null,
+    defaultEffort: hasDefaultModel() ? defaultEffort(Settings.workbenchAi.model) : '',
     models: entries.map(({ key, source, id, label, levels, defaultLevel }) => ({ key, source, id, label, levels, defaultLevel })),
-  })
+  }
 }
