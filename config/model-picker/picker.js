@@ -4,7 +4,7 @@ try { workbenchSelection = localStorage.getItem(pickerStorageKey) || '' } catch 
 const effortStorageKey = pickerStorageKey + '.efforts'
 let workbenchEfforts = new Map()
 try { workbenchEfforts = new Map(JSON.parse(localStorage.getItem(effortStorageKey) || '[]')) } catch {}
-const effortHelp = '控制模型回答前用于推理的时间和配额。较高档位可能更适合复杂问题，也可能增加等待时间和配额消耗。'
+const effortHelp = 'Controls how much time and quota the model spends reasoning before it responds. Higher effort can improve accuracy on difficult tasks, but may take longer and use more quota.'
 const levelName = level => level ? level[0].toUpperCase() + level.slice(1) : ''
 const effectiveLevel = model => levelName(workbenchEfforts.get(model.key) || model.defaultLevel)
 
@@ -18,6 +18,14 @@ function WorkbenchModelPicker({ disabled }) {
   const origin = C.useRef(null)
   const [candidate, setCandidate] = C.useState(null)
   const [help, setHelp] = C.useState(false)
+  function showHelp(event) {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const width = Math.min(320, window.innerWidth - 16)
+    const left = Math.max(8, Math.min(bounds.right - width, window.innerWidth - width - 8))
+    setHelp({ width, left, ...(bounds.top >= 140
+      ? { bottom: window.innerHeight - bounds.top + 6 }
+      : { top: bounds.bottom + 6 }) })
+  }
   C.useEffect(() => {
     const abort = new AbortController()
     fetch('/workbench/models', { signal: abort.signal }).then(async response => {
@@ -148,11 +156,15 @@ function WorkbenchModelPicker({ disabled }) {
           },
           children: [
             I.jsxs('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px' }, children: [
-              'Thinking effort', I.jsx('button', { type: 'button', 'aria-label': '推理强度说明', 'aria-describedby': help ? menuId + '-help' : undefined,
-                onMouseEnter: () => setHelp(true), onMouseLeave: () => setHelp(false), onFocus: () => setHelp(true), onBlur: () => setHelp(false),
-                onClick: () => setHelp(true), style: { background: 'transparent', color: 'inherit', border: 0, cursor: 'help' }, children: 'ⓘ' }),
+              'Thinking effort', I.jsx('button', { type: 'button', 'aria-label': 'About thinking effort', 'aria-describedby': help ? menuId + '-help' : undefined,
+                onMouseEnter: showHelp, onMouseLeave: () => setHelp(false), onFocus: showHelp, onBlur: () => setHelp(false),
+                onClick: showHelp, style: { background: 'transparent', color: 'inherit', border: 0, cursor: 'help' }, children: 'ⓘ' }),
             ] }),
-            help && I.jsx('div', { role: 'tooltip', id: menuId + '-help', style: { padding: '4px 8px' }, children: effortHelp }),
+            help && I.jsx('div', { role: 'tooltip', id: menuId + '-help', style: {
+              position: 'fixed', ...help, pointerEvents: 'none', zIndex: 1, boxSizing: 'border-box',
+              padding: '6px 10px', background: 'var(--bg-light-primary, Canvas)', border: '1px solid var(--border-divider, #aaa)',
+              borderRadius: 6, boxShadow: '0 3px 12px #0002',
+            }, children: effortHelp }),
             ...(candidate ? ['', ...candidate.levels].map(level => I.jsx('button', {
               type: 'button', role: 'menuitemradio', 'aria-checked': (workbenchEfforts.get(candidate.key) || '') === level,
               style: { display: 'block', width: '100%', height: 30, padding: '2px 8px', color: 'inherit', textAlign: 'start', border: 0, background: 'transparent', font: 'inherit' },
