@@ -1,19 +1,40 @@
 import Settings from '@overleaf/settings'
+import fs from 'node:fs'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { getProvider, getGatewayFetch } from './WorkbenchAiClient.mjs'
 
 let snapshot
 let pending
+let generation = 0
+export function invalidateCatalog() { generation++; snapshot = undefined; pending = undefined }
 
-function sources() {
+let catalogGateway
+const catalogFile = '/var/lib/overleaf/data/ai-local-model-catalog-url'
+const defaultUrl = 'http://127.0.0.1:3425/v1/models'
+let initialGateway
+export function localCatalogUrl() { return catalogGateway.url.replace('host.docker.internal', '127.0.0.1') + '/models' }
+export function setLocalCatalog(input, save = true) {
+  const url = new URL(input)
+  if (!['127.0.0.1','localhost','[::1]','host.docker.internal'].includes(url.hostname) || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid local URL')
+  url.hostname = 'host.docker.internal'
+  const base = url.href.replace(/\/+$/, '').replace(/\/models$/, '')
+  if (save) {
+    fs.writeFileSync(catalogFile + '.tmp', base + '/models', {mode:0o600})
+    fs.renameSync(catalogFile + '.tmp', catalogFile)
+  }
+  catalogGateway = initialGateway.url?.replace(/\/+$/, '') === base ? initialGateway : { key:'gateway', label:'Local gateway', url:base, apiMode:'chat' }
+  invalidateCatalog()
+}
+export function captureCatalogGateway() {
   const gateway = Settings.workbenchAi
-  return [
-    { key: 'gateway', label: 'Configured gateway', url: gateway.baseURL, token: gateway.apiKey, provider: getProvider, request: getGatewayFetch() },
-    { key: 'magpie', label: 'Magpie', url: 'http://host.docker.internal:3425/v1' },
-    { key: 'ollama', label: 'Ollama', url: 'http://host.docker.internal:11434/v1' },
-    { key: 'lmstudio', label: 'LM Studio', url: 'http://host.docker.internal:1234/v1' },
-  ].filter((source, index, entries) =>
-    entries.findIndex(other => other.url.replace(/\/+$/, '') === source.url.replace(/\/+$/, '')) === index)
+  const provider = getProvider()
+  initialGateway = { key: 'gateway', label: 'Configured gateway', url: gateway.baseURL, token: gateway.apiKey, provider: () => provider, request: getGatewayFetch(), apiMode: gateway.apiMode }
+  let endpoint = defaultUrl
+  try { endpoint = fs.readFileSync(catalogFile, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error }
+  setLocalCatalog(endpoint, false)
+}
+function sources() {
+  return [catalogGateway]
 }
 
 async function discover(source) {
@@ -33,7 +54,7 @@ async function discover(source) {
       .find(value => typeof value === 'string' && value.trim()) || id
     const advertised = [entry.reasoning_levels, entry.supported_reasoning_levels]
       .filter(Array.isArray).flat().map(level => typeof level === 'string' ? level : level?.effort)
-    const responses = source.key === 'gateway' && Settings.workbenchAi.apiMode === 'responses'
+    const responses = source.apiMode === 'responses'
     const levels = [...new Set(advertised.filter(level => typeof level === 'string' && level.trim() &&
       (!responses || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(level))))]
     const defaultLevel = [entry.default_reasoning_effort, entry.default_reasoning_level,
@@ -45,11 +66,12 @@ async function discover(source) {
 
 export async function catalog(refresh = false) {
   if (!refresh && snapshot && Date.now() < snapshot.expires) return snapshot.entries
+  const version = generation
   pending ??= Promise.allSettled(sources().map(discover)).then(results => {
     const entries = results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
-    snapshot = { entries, expires: Date.now() + (entries.length ? 30000 : 5000) }
+    if (version === generation) snapshot = { entries, expires: Date.now() + (entries.length ? 30000 : 5000) }
     return entries
-  }).finally(() => { pending = undefined })
+  }).finally(() => { if (version === generation) pending = undefined })
   return pending
 }
 

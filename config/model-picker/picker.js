@@ -20,7 +20,7 @@ async function readModelDirectory(signal, refresh = false) {
   if (!response.ok) throw new Error('Model directory unavailable')
   return response.json()
 }
-function WorkbenchApiSettings() {
+function WorkbenchConnectionTest() {
   const [directory, setDirectory] = C.useState(null)
   const [sourceKey, setSourceKey] = C.useState('')
   const [status, setStatus] = C.useState('Loading endpoints…')
@@ -59,6 +59,70 @@ function WorkbenchApiSettings() {
     I.jsx('button', { type: 'button', className: 'btn btn-secondary align-self-start', disabled: !directory || busy, onClick: apply, children: busy ? 'Checking…' : 'Test and apply' }),
     I.jsx('div', { role: 'status', children: status }),
   ] })
+}
+
+function WorkbenchApiSettings() {
+  const [form, setForm] = C.useState(null)
+  const [status, message] = C.useState('Loading…')
+  const [busy, setBusy] = C.useState(false)
+  C.useEffect(() => {
+    const controller = new AbortController()
+    fetch('/workbench/connection', {signal: controller.signal}).then(async response => {
+      if (!response.ok) { message(response.status === 403 ? 'Only an instance administrator can edit this connection.' : 'Could not load the connection.'); return }
+      setForm({...await response.json(), key: ''}); message('')
+    }).catch(() => { if (!controller.signal.aborted) message('Could not load the connection. Please try again.') })
+    return () => controller.abort()
+  }, [])
+  const update = (name, value) => setForm(old => ({...old, [name]: value}))
+  async function save(event) {
+    event.preventDefault()
+    const urlField = event.currentTarget.elements.namedItem('aya-default-url')
+    const modelField = event.currentTarget.elements.namedItem('aya-default-model')
+    if (!form.url.trim()) { urlField.focus(); message('Please enter the default model API URL.'); return }
+    if (urlField.validity.typeMismatch || !/^https?:\/\//i.test(form.url)) { urlField.focus(); message('Please enter a valid HTTP or HTTPS URL.'); return }
+    if (!form.model.trim()) { modelField.focus(); message('Please enter the default model ID.'); return }
+    setBusy(true)
+    try {
+      const response = await fetch('/workbench/connection', { method:'POST', headers:{'Content-Type':'application/json','X-Csrf-Token':(0,ut.A)('ol-csrfToken')}, body:JSON.stringify(form) })
+      if (!response.ok) { message('Could not save. Check the URL, model ID and key for this endpoint.'); return }
+      const saved = await response.json()
+      setForm(old => ({...saved,key:'',catalogUrl:old.catalogUrl}))
+      message('Default model saved.')
+    } catch { message('Could not save the default model. Please try again.') } finally { setBusy(false) }
+  }
+  if (!form) return I.jsx('div',{role:'status',className:'ide-setting ide-setting-description',children:status})
+  async function saveCatalog() {
+    setBusy(true)
+    try {
+      const response = await fetch('/workbench/connection', {method:'POST',headers:{'Content-Type':'application/json','X-Csrf-Token':(0,ut.A)('ol-csrfToken')},body:JSON.stringify({section:'catalog',catalogUrl:form.catalogUrl})})
+      if (!response.ok) { message('Enter a local HTTP or HTTPS model catalog URL.'); return }
+      const saved = await response.json()
+      update('catalogUrl',saved.catalogUrl)
+      const directory = await readModelDirectory(undefined,true)
+      window.dispatchEvent(new CustomEvent('workbench-api-changed',{detail:directory}))
+      message(`Local catalog saved. ${directory.models.length} models available.`)
+    } catch { message('Could not complete the catalog update. Please try again.') } finally { setBusy(false) }
+  }
+  const controlStyle = { fontSize: 'var(--font-size-02)', width: 'min(35ch, 100%)', minWidth: 0 }
+  function row(label, name, children, description) {
+    return I.jsx(Pd, {label, controlId:'aya-default-' + name, description, children}, name)
+  }
+  function field(label, name, type = 'text', extra = {}) {
+    return row(label, name, I.jsx('input',{id:'aya-default-' + name,className:'form-control form-control-sm',style:controlStyle,type,value:form[name],disabled:busy,onChange:event=>update(name,event.target.value),...extra}), name === 'key' ? 'Leave blank to keep the key for this endpoint.' : undefined)
+  }
+  const presets = [preferredEndpoint,'http://127.0.0.1:11434/v1/models','http://127.0.0.1:1234/v1/models']
+  return I.jsxs('form',{lang:'en',noValidate:true,onSubmit:save,className:'d-flex flex-column',style:{gap:'var(--spacing-06)'},children:[
+    field('Default model API URL','url','url',{required:true,placeholder:'https://api.example.com/v1'}),
+    field('API key','key','password',{autoComplete:'new-password'}),
+    field('Default model ID','model','text',{required:true}),
+    row('API protocol','protocol',I.jsx('select',{id:'aya-default-protocol',className:'form-select form-select-sm ide-dropdown-setting-wide',style:controlStyle,disabled:busy,value:form.protocol,onChange:event=>update('protocol',event.target.value),children:[I.jsx('option',{value:'chat',children:'Chat Completions'},'chat'),I.jsx('option',{value:'responses',children:'Responses API'},'responses')]})),
+    row('Default model','save',I.jsx('button',{id:'aya-default-save',type:'submit',disabled:busy,className:'btn btn-secondary btn-sm',children:busy?'Saving…':'Save and apply'}),'Applies when Default model is selected.'),
+    I.jsx('div',{className:'ide-settings-section-title',children:'Local models'}),
+    field('Model catalog URL','catalogUrl','text',{list:'aya-endpoints'}),
+    I.jsx('datalist',{id:'aya-endpoints',children:presets.map(value=>I.jsx('option',{value},value))}),
+    row('Local model list','catalog-save',I.jsx('button',{id:'aya-default-catalog-save',type:'button',onClick:saveCatalog,disabled:busy,className:'btn btn-secondary btn-sm',children:'Save and refresh'}),'Loads the other models shown in the chat picker.'),
+    status && I.jsx('div',{className:'ide-setting ide-setting-description',role:'status',children:status})
+  ]})
 }
 
 function WorkbenchModelPicker({ disabled }) {
