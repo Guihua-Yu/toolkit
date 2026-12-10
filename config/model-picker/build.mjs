@@ -15,10 +15,16 @@ edit('modules/workbench/index.mjs', 'export default {', "import { restoreConnect
 edit(server + 'WorkbenchAiClient.mjs', 'let _provider = null', 'export { _getProxyFetch as getGatewayFetch }\nexport function resetGateway(){_provider=null;_proxyFetch=null}\nlet _provider = null')
 edit(server + 'WorkbenchRouter.mjs', 'export default {', `import { listModels } from './LocalModelCatalog.mjs'
 import { admin, readConnection, saveConnection } from './LocalConnection.mjs'
+import { listSessions, getSession, saveSession, renameSession, deleteSession } from './LocalSessions.mjs'
 export default {`)
 edit(server + 'WorkbenchRouter.mjs', "    webRouter.post(", `    webRouter.get('/workbench/connection', AuthenticationController.requireLogin(), expressify(admin), readConnection)
     webRouter.post('/workbench/connection', AuthenticationController.requireLogin(), expressify(admin), expressify(saveConnection))
     webRouter.get('/workbench/models', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(listModels))
+    webRouter.get('/workbench/projects/:project_id/sessions', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(listSessions))
+    webRouter.get('/workbench/projects/:project_id/sessions/:session_id', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(getSession))
+    webRouter.put('/workbench/projects/:project_id/sessions/:session_id', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(saveSession))
+    webRouter.patch('/workbench/projects/:project_id/sessions/:session_id', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(renameSession))
+    webRouter.delete('/workbench/projects/:project_id/sessions/:session_id', AuthenticationController.requireLogin(), PermissionsMiddleware.requireAiAccess, expressify(deleteSession))
     webRouter.post(`)
 edit(server + 'WorkbenchController.mjs', 'async function chat(req, res) {', `import { catalog } from './LocalModelCatalog.mjs'
 import { hasDefaultModel, defaultEffort } from './LocalConnection.mjs'
@@ -51,7 +57,15 @@ const componentStart = bundle.lastIndexOf('const ', bundle.indexOf('new Mt.rL({a
 // Both components must share the editor module's React and JSX runtime bindings.
 const anchor = 'var Sn=n(86574),En=n.n(Sn);'
 if (componentStart < insertion) throw new Error('Unexpected module layout')
-bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + anchor)
+bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + read('/tmp/aya-picker/sessions.js') + '\n' + anchor)
+bundle = replaceOnce(bundle, 'function On(e){let{chatId:t,view:n}=e;', 'function On(e){let{chatId:t,view:n,initialMessages:_initMsgs,initialSummary:_initSum,onSessionSync:_onSync}=e;')
+bundle = replaceOnce(bundle, '[v,_]=(0,C.useState)(null),w=(0,C.useRef)(null),', '[v,_]=(0,C.useState)(()=>_initSum||null),w=(0,C.useRef)(_initSum||null),')
+bundle = replaceOnce(bundle, '(0,Rt.Y_)({id:t,transport:P,', '(0,Rt.Y_)({id:t,messages:_initMsgs||[],transport:P,')
+bundle = replaceOnce(bundle, 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]);', 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]),useWorkbenchSessionSync({chatId:t,messages:B,summary:v,status:G,toolsRunning:S,initialMessages:_initMsgs,initialSummary:_initSum,onSync:_onSync});')
+const pnStart = bundle.indexOf('function Pn(){')
+const pnEnd = bundle.indexOf('function Bn(){', pnStart)
+if (pnStart < 0 || pnEnd < 0 || pnEnd - pnStart > 2000) throw new Error('Unexpected AssistantPanel layout')
+bundle = bundle.slice(0, pnStart) + 'function Pn(){return(0,I.jsx)(WorkbenchAssistantPanel,{})}' + bundle.slice(pnEnd)
 const settingsAnchor = 'settingsTabs:r}=e;return(0,I.jsx)(zn.A,{transition:!1,onSelect:n,activeKey:t??void 0,id:"ide-settings-tabs"'
 const assistantEntry = '{key:"workbench-api",title:"AI assistant",icon:"auto_awesome",sections:[{key:"connection",settings:[{key:"local-api",component:(0,I.jsx)(WorkbenchApiSettings,{})}]}]}'
 bundle = replaceOnce(bundle, settingsAnchor, settingsAnchor.replace(';return', `;if((0,ut.A)("ol-ExposedSettings")?.aiAvailable){const accountIndex=r.findIndex(entry=>entry.key==="account_settings");r=r.slice();r.splice(accountIndex<0?r.length:accountIndex,0,${assistantEntry})}return`))
