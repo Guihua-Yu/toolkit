@@ -1,4 +1,24 @@
 const sessionLastKeyPrefix = 'ayakaleaf.workbench.lastSession.'
+const sessionMutationQueues = new Map()
+const deletedSessionKeys = new Set()
+const sessionRevisions = new Map()
+const sessionSaveConflicts = new Map()
+const sessionLoadGenerations = new Map()
+
+function sessionMutationKey(projectId, sessionId) {
+  return `${projectId}:${sessionId}`
+}
+
+function enqueueSessionMutation(projectId, sessionId, mutation) {
+  const key = sessionMutationKey(projectId, sessionId)
+  const previous = sessionMutationQueues.get(key) || Promise.resolve()
+  const current = previous.catch(() => {}).then(mutation)
+  sessionMutationQueues.set(key, current)
+  current.finally(() => {
+    if (sessionMutationQueues.get(key) === current) sessionMutationQueues.delete(key)
+  }).catch(() => {})
+  return current
+}
 
 function getLastSessionId(projectId) {
   if (!projectId) return ''
@@ -17,6 +37,16 @@ function sessionHeaders(withJson) {
   const headers = { 'X-Csrf-Token': (0, ut.A)('ol-csrfToken') }
   if (withJson) headers['Content-Type'] = 'application/json'
   return headers
+}
+
+async function fetchSessionMutation(url, options) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 30000)
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 function normalizeMessagesForSave(messages) {
@@ -46,7 +76,9 @@ async function fetchSessionList(projectId, signal) {
   return Array.isArray(data?.sessions) ? data.sessions : []
 }
 
-async function fetchSessionDetail(projectId, sessionId, signal) {
+async function fetchSessionDetail(projectId, sessionId, signal, isCurrent = () => true) {
+  await sessionMutationQueues.get(sessionMutationKey(projectId, sessionId))?.catch(() => {})
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
   const response = await fetch(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
     signal,
     cache: 'no-store',
@@ -54,40 +86,85 @@ async function fetchSessionDetail(projectId, sessionId, signal) {
   if (response.status === 404) return null
   if (!response.ok) throw new Error('Failed to load session')
   const data = await response.json()
+  if (data?.session && !signal?.aborted && isCurrent()) {
+    const key = sessionMutationKey(projectId, sessionId)
+    sessionRevisions.set(key, data.session.revision || 0)
+    sessionSaveConflicts.delete(key)
+    sessionLoadGenerations.set(key, (sessionLoadGenerations.get(key) || 0) + 1)
+  }
   return data?.session || null
 }
 
-async function persistSessionRequest(projectId, sessionId, payload, { keepalive = false } = {}) {
-  const body = JSON.stringify(payload)
-  const useKeepalive = keepalive && body.length < 60000
-  const response = await fetch(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
-    method: 'PUT',
-    headers: sessionHeaders(true),
-    body,
-    keepalive: useKeepalive,
+async function persistSessionRequest(projectId, sessionId, payload, { keepalive = false, onStatus = () => {}, generation } = {}) {
+  const key = sessionMutationKey(projectId, sessionId)
+  const expectedGeneration = generation ?? (sessionLoadGenerations.get(key) || 0)
+  if (deletedSessionKeys.has(key)) return null
+  return enqueueSessionMutation(projectId, sessionId, async () => {
+    if ((sessionLoadGenerations.get(key) || 0) !== expectedGeneration) return null
+    let retryDelay = 1000
+    const mutationId = (0, Lt.A)()
+    const revision = sessionRevisions.get(key) || 0
+    const body = JSON.stringify({ ...payload, revision, mutationId })
+    const useKeepalive = keepalive && new TextEncoder().encode(body).byteLength < 60000
+    while (!deletedSessionKeys.has(key)) {
+      if (sessionSaveConflicts.has(key)) throw sessionSaveConflicts.get(key)
+      try {
+        const response = await fetchSessionMutation(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'PUT',
+          headers: sessionHeaders(true),
+          body,
+          keepalive: useKeepalive,
+        })
+        if (!response.ok) {
+          const error = new Error('Failed to save session')
+          error.status = response.status
+          throw error
+        }
+        const data = await response.json()
+        if (!data?.session) throw new Error('Invalid session response')
+        sessionRevisions.set(key, data.session.revision || 0)
+        if (deletedSessionKeys.has(key)) return null
+        onStatus('')
+        return data.session
+      } catch (error) {
+        if (deletedSessionKeys.has(key)) return null
+        if (error.status && error.status < 500 && error.status !== 429) {
+          if ([409, 410].includes(error.status)) sessionSaveConflicts.set(key, error)
+          throw error
+        }
+        onStatus('History save failed. Retrying automatically. Keep this page open.')
+        await new Promise(resolve => setTimeout(resolve, retryDelay))
+        retryDelay = Math.min(retryDelay * 2, 30000)
+      }
+    }
+    return null
   })
-  if (!response.ok) throw new Error('Failed to save session')
-  const data = await response.json().catch(() => null)
-  return data?.session || null
 }
 
 async function renameSessionRequest(projectId, sessionId, title) {
-  const response = await fetch(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
-    method: 'PATCH',
-    headers: sessionHeaders(true),
-    body: JSON.stringify({ title }),
+  return enqueueSessionMutation(projectId, sessionId, async () => {
+    const response = await fetchSessionMutation(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      headers: sessionHeaders(true),
+      body: JSON.stringify({ title, revision: sessionRevisions.get(sessionMutationKey(projectId, sessionId)) }),
+    })
+    if (!response.ok) throw new Error('Failed to rename session')
+    const data = await response.json()
+    if (data?.session) sessionRevisions.set(sessionMutationKey(projectId, sessionId), data.session.revision || 0)
+    return data?.session || null
   })
-  if (!response.ok) throw new Error('Failed to rename session')
-  const data = await response.json()
-  return data?.session || null
 }
 
 async function deleteSessionRequest(projectId, sessionId) {
-  const response = await fetch(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
-    method: 'DELETE',
-    headers: sessionHeaders(false),
+  const key = sessionMutationKey(projectId, sessionId)
+  await enqueueSessionMutation(projectId, sessionId, async () => {
+    const response = await fetchSessionMutation(`/workbench/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: sessionHeaders(false),
+    })
+    if (!response.ok && response.status !== 404) throw new Error('Failed to delete session')
+    deletedSessionKeys.add(key)
   })
-  if (!response.ok && response.status !== 404) throw new Error('Failed to delete session')
 }
 
 function formatSessionTime(iso) {
@@ -107,19 +184,23 @@ function formatSessionTime(iso) {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunning, initialMessages, initialSummary, onSync }) {
+function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunning, initialMessages, initialSummary, onSync, onSaveStatus }) {
   const { projectId } = (0, W.Om)()
+  const generationRef = C.useRef(sessionLoadGenerations.get(sessionMutationKey(projectId, chatId)) || 0)
   const lastSavedFp = C.useRef(sessionFingerprint(initialMessages, initialSummary))
   const lastSavedUserCount = C.useRef(countUserMessages(initialMessages || []))
   const timerRef = C.useRef(null)
   const onSyncRef = C.useRef(onSync)
+  const onSaveStatusRef = C.useRef(onSaveStatus)
   onSyncRef.current = onSync
+  onSaveStatusRef.current = onSaveStatus
   const latestRef = C.useRef({ projectId, chatId, messages, summary, status, toolsRunning })
   latestRef.current = { projectId, chatId, messages, summary, status, toolsRunning }
 
   const flushSave = C.useCallback((keepalive = false) => {
     const { projectId: pid, chatId: sid, messages: msgs, summary: sum } = latestRef.current
     if (!pid || !sid || !msgs || msgs.length === 0) return
+    if ((sessionLoadGenerations.get(sessionMutationKey(pid, sid)) || 0) !== generationRef.current) return
     const normalized = normalizeMessagesForSave(msgs)
     const fp = sessionFingerprint(normalized, sum)
     if (!fp || fp === lastSavedFp.current) return
@@ -127,34 +208,44 @@ function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunni
     const prevUsers = lastSavedUserCount.current
     lastSavedFp.current = fp
     lastSavedUserCount.current = countUserMessages(normalized)
-    setLastSessionId(pid, sid)
     persistSessionRequest(
       pid,
       sid,
       { messages: normalized, summary: sum || null, modelSelection: workbenchSelection || '' },
-      { keepalive }
+      { keepalive, generation: generationRef.current, onStatus: message => onSaveStatusRef.current?.(sid, message) }
     )
       .then(meta => {
         if (meta && onSyncRef.current) onSyncRef.current(meta)
       })
-      .catch(() => {
+      .catch(error => {
         if (lastSavedFp.current === fp) {
           lastSavedFp.current = prevFp
           lastSavedUserCount.current = prevUsers
         }
+        const message = error.status === 409
+          ? 'This session changed in another tab. Copy your unsaved messages before reopening it.'
+          : error.status === 410
+            ? 'This session was deleted in another tab. Copy any messages you want to keep.'
+            : error.status === 413
+              ? 'This conversation exceeds the history size limit. Existing saved history was kept. Copy new messages before leaving.'
+              : 'History could not be saved. Check your access and keep this page open.'
+        onSaveStatusRef.current?.(sid, message)
       })
   }, [])
 
   C.useEffect(() => {
     if (!projectId || !chatId || !messages || messages.length === 0) return
+    if (!deletedSessionKeys.has(sessionMutationKey(projectId, chatId))) setLastSessionId(projectId, chatId)
     const userCount = countUserMessages(messages)
     const settled = (status === 'ready' || status === 'error') && toolsRunning === 0
     const newUserTurn = status === 'submitted' && userCount > lastSavedUserCount.current
-    if (!settled && !newUserTurn) return
-
+    if (timerRef.current && !settled && !newUserTurn) return
     clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => flushSave(false), newUserTurn ? 50 : 250)
-    return () => clearTimeout(timerRef.current)
+    const delay = settled ? 250 : 2000
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      flushSave(false)
+    }, newUserTurn ? 50 : delay)
   }, [projectId, chatId, messages, summary, status, toolsRunning, flushSave])
 
   C.useEffect(() => {
@@ -651,6 +742,7 @@ function WorkbenchAssistantPanel() {
   const { isOpen, setIsOpen } = (0, re.hL)()
 
   const [activeSession, setActiveSession] = C.useState(() => ({
+    projectId,
     id: (0, Lt.A)(),
     mountKey: (0, Lt.A)(),
     messages: [],
@@ -662,7 +754,21 @@ function WorkbenchAssistantPanel() {
   const [listLoading, setListLoading] = C.useState(false)
   const [listError, setListError] = C.useState('')
   const [loadingSessionId, setLoadingSessionId] = C.useState(null)
+  const [saveErrors, setSaveErrors] = C.useState({})
   const userSwitchedRef = C.useRef(false)
+  const openRequestRef = C.useRef(0)
+  const projectIdRef = C.useRef(projectId)
+  projectIdRef.current = projectId
+
+  const handleSaveStatus = C.useCallback((sessionId, message) => {
+    if (projectIdRef.current !== projectId) return
+    setSaveErrors(previous => {
+      const next = { ...previous }
+      if (message) next[sessionId] = message
+      else delete next[sessionId]
+      return next
+    })
+  }, [projectId])
 
   const refreshSessions = C.useCallback(
     async signal => {
@@ -671,19 +777,28 @@ function WorkbenchAssistantPanel() {
       setListError('')
       try {
         const list = await fetchSessionList(projectId, signal)
-        if (!signal?.aborted) setSessions(list)
+        if (!signal?.aborted && projectIdRef.current === projectId) setSessions(list)
         return list
       } catch {
-        if (!signal?.aborted) setListError('Could not load saved sessions.')
+        if (!signal?.aborted && projectIdRef.current === projectId) setListError('Could not load saved sessions.')
         return []
       } finally {
-        if (!signal?.aborted) setListLoading(false)
+        if (!signal?.aborted && projectIdRef.current === projectId) setListLoading(false)
       }
     },
     [projectId]
   )
 
   C.useEffect(() => {
+    openRequestRef.current++
+    setLoadingSessionId(null)
+    setSessions([])
+    setSaveErrors({})
+    setActiveSession(previous => {
+      if (previous.projectId === projectId) return previous
+      const nextId = (0, Lt.A)()
+      return { projectId, id: nextId, mountKey: nextId, messages: [], summary: null }
+    })
     if (!projectId) {
       setRestoring(false)
       return
@@ -694,22 +809,25 @@ function WorkbenchAssistantPanel() {
     setRestoring(Boolean(savedId))
 
     ;(async () => {
-      const list = await refreshSessions(controller.signal)
+      await refreshSessions(controller.signal)
       if (controller.signal.aborted || userSwitchedRef.current) return
-      if (savedId && list.some(item => item.sessionId === savedId)) {
+      if (savedId) {
         try {
-          const detail = await fetchSessionDetail(projectId, savedId, controller.signal)
+          const detail = await fetchSessionDetail(projectId, savedId, controller.signal, () => !userSwitchedRef.current)
           if (!controller.signal.aborted && !userSwitchedRef.current && detail) {
             setActiveSession({
+              projectId,
               id: detail.sessionId,
               mountKey: `${detail.sessionId}-${Date.now()}`,
               messages: detail.messages || [],
               summary: detail.summary || null,
             })
+          } else if (!controller.signal.aborted && !userSwitchedRef.current && !detail) {
+            setLastSessionId(projectId, '')
           }
-        } catch {}
-      } else if (savedId && !controller.signal.aborted) {
-        setLastSessionId(projectId, '')
+        } catch {
+          if (!controller.signal.aborted) setListError('Could not restore the last session. Open AI sessions to retry.')
+        }
       }
       if (!controller.signal.aborted) setRestoring(false)
     })()
@@ -719,40 +837,50 @@ function WorkbenchAssistantPanel() {
 
   const handleSessionSync = C.useCallback(meta => {
     if (!meta?.sessionId) return
+    if (projectIdRef.current !== projectId) return
+    if (deletedSessionKeys.has(sessionMutationKey(projectId, meta.sessionId))) return
     setSessions(prev => {
       const next = prev.filter(item => item.sessionId !== meta.sessionId)
       return [meta, ...next]
     })
-  }, [])
+  }, [projectId])
 
   const startNewChat = C.useCallback(() => {
     userSwitchedRef.current = true
+    openRequestRef.current++
+    setLoadingSessionId(null)
     setLastSessionId(projectId, '')
     setSessionsOpen(false)
     setRestoring(false)
     const nextId = (0, Lt.A)()
-    setActiveSession({ id: nextId, mountKey: nextId, messages: [], summary: null })
+    setActiveSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
   }, [projectId])
 
   const openSession = C.useCallback(
     async sessionId => {
       if (!projectId) return
-      if (sessionId === activeSession.id && !restoring) {
+      userSwitchedRef.current = true
+      const requestId = ++openRequestRef.current
+      if (sessionId === activeSession.id && !restoring && !saveErrors[sessionId]) {
+        setLoadingSessionId(null)
         setSessionsOpen(false)
         return
       }
-      userSwitchedRef.current = true
       setLoadingSessionId(sessionId)
       setListError('')
       try {
-        const detail = await fetchSessionDetail(projectId, sessionId)
+        const detail = await fetchSessionDetail(projectId, sessionId, undefined, () => requestId === openRequestRef.current)
+        if (requestId !== openRequestRef.current) return
         if (!detail) {
           setSessions(prev => prev.filter(item => item.sessionId !== sessionId))
           setListError('Session no longer exists.')
           return
         }
         setLastSessionId(projectId, detail.sessionId)
+        handleSaveStatus(sessionId, '')
+        setRestoring(false)
         setActiveSession({
+          projectId,
           id: detail.sessionId,
           mountKey: `${detail.sessionId}-${Date.now()}`,
           messages: detail.messages || [],
@@ -760,12 +888,12 @@ function WorkbenchAssistantPanel() {
         })
         setSessionsOpen(false)
       } catch {
-        setListError('Could not open session. Please try again.')
+        if (requestId === openRequestRef.current) setListError('Could not open session. Please try again.')
       } finally {
-        setLoadingSessionId(null)
+        if (requestId === openRequestRef.current) setLoadingSessionId(null)
       }
     },
-    [projectId, activeSession.id, restoring]
+    [projectId, activeSession.id, restoring, saveErrors, handleSaveStatus]
   )
 
   const handleRename = C.useCallback(
@@ -783,14 +911,17 @@ function WorkbenchAssistantPanel() {
     async sessionId => {
       if (!projectId) return
       await deleteSessionRequest(projectId, sessionId)
+      openRequestRef.current++
+      setLoadingSessionId(null)
+      handleSaveStatus(sessionId, '')
       setSessions(prev => prev.filter(item => item.sessionId !== sessionId))
       if (sessionId === activeSession.id) {
         setLastSessionId(projectId, '')
         const nextId = (0, Lt.A)()
-        setActiveSession({ id: nextId, mountKey: nextId, messages: [], summary: null })
+        setActiveSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
       }
     },
-    [projectId, activeSession.id]
+    [projectId, activeSession.id, handleSaveStatus]
   )
 
   const toggleSessions = C.useCallback(() => {
@@ -839,11 +970,17 @@ function WorkbenchAssistantPanel() {
         }),
         onClose: close,
       }),
+      Object.entries(saveErrors).map(([sessionId, message]) => I.jsx('div', {
+        role: 'alert',
+        className: 'px-3 py-2',
+        style: { color: 'var(--content-danger, #b42318)', fontSize: 'var(--font-size-01)' },
+        children: message,
+      }, sessionId)),
       I.jsxs('div', {
         className: 'flex-grow-1 overflow-hidden position-relative',
         style: { minHeight: 0 },
         children: [
-          restoring
+          restoring || activeSession.projectId !== projectId
             ? I.jsx('div', {
                 className: 'd-flex align-items-center justify-content-center h-100',
                 style: { color: 'var(--content-secondary-themed, GrayText)', fontSize: 'var(--font-size-02)' },
@@ -857,6 +994,7 @@ function WorkbenchAssistantPanel() {
                   initialMessages: activeSession.messages,
                   initialSummary: activeSession.summary,
                   onSessionSync: handleSessionSync,
+                  onSessionSaveStatus: handleSaveStatus,
                 },
                 activeSession.mountKey
               ),

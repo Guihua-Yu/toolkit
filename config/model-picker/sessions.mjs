@@ -9,7 +9,6 @@ const { ObjectId } = Schema
 const OBJECT_ID_RE = /^[0-9a-f]{24}$/i
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/
 const CONTEXT_OPEN = '<editor-context>'
-const MAX_MESSAGES = 500
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
 
 const WorkbenchAiSessionSchema = new Schema(
@@ -26,6 +25,9 @@ const WorkbenchAiSessionSchema = new Schema(
     preview: { type: String, default: '' },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },
+    revision: { type: Number, default: 0 },
+    deletedAt: { type: Date, default: null },
+    lastMutationId: { type: String, default: '' },
   },
   { collection: 'workbenchAiSessions', minimize: false }
 )
@@ -36,6 +38,23 @@ WorkbenchAiSessionSchema.index({ userId: 1, projectId: 1, updatedAt: -1 })
 const WorkbenchAiSession =
   mongoose.models.WorkbenchAiSession ||
   mongoose.model('WorkbenchAiSession', WorkbenchAiSessionSchema)
+
+let indexesPromise
+
+function ensureSessionIndexes() {
+  if (!indexesPromise) {
+    indexesPromise = WorkbenchAiSession.createIndexes().catch(error => {
+      indexesPromise = null
+      throw error
+    })
+  }
+  return indexesPromise
+}
+
+function revisionFilter(revision) {
+  if (revision === 0) return { $or: [{ revision: 0 }, { revision: { $exists: false } }] }
+  return { revision }
+}
 
 function stripEditorContext(text) {
   if (typeof text !== 'string') return ''
@@ -91,7 +110,7 @@ function derivePreview(messages) {
 }
 
 function normalizeMessages(rawMessages) {
-  const normalized = rawMessages.slice(-MAX_MESSAGES).map(message => {
+  return rawMessages.map(message => {
     if (!message || typeof message !== 'object') return null
     const parts = Array.isArray(message.parts)
       ? message.parts.map(part => {
@@ -107,32 +126,6 @@ function normalizeMessages(rawMessages) {
       parts,
     }
   }).filter(Boolean)
-
-  if (Buffer.byteLength(JSON.stringify(normalized), 'utf8') <= MAX_PAYLOAD_BYTES) {
-    return normalized
-  }
-
-  // Fallback for very large inline binary attachments: replace oversized data URLs from oldest first
-  for (let i = 0; i < normalized.length; i++) {
-    let stripped = false
-    normalized[i] = {
-      ...normalized[i],
-      parts: normalized[i].parts.map(part => {
-        if (part?.type === 'file' && typeof part.url === 'string' && part.url.length > 65536) {
-          stripped = true
-          return {
-            type: 'text',
-            text: `[Attachment omitted from saved history: ${part.filename || part.mediaType || 'file'}]`,
-          }
-        }
-        return part
-      }),
-    }
-    if (stripped && Buffer.byteLength(JSON.stringify(normalized), 'utf8') <= MAX_PAYLOAD_BYTES) {
-      break
-    }
-  }
-  return normalized
 }
 
 function normalizeSummary(raw) {
@@ -151,6 +144,7 @@ function toMeta(doc) {
     modelSelection: doc.modelSelection || '',
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
+    revision: doc.revision || 0,
   }
 }
 
@@ -182,12 +176,12 @@ export async function listSessions(req, res) {
   const auth = await authorizeProject(req, res)
   if (!auth) return
   try {
+    await ensureSessionIndexes()
     const docs = await WorkbenchAiSession.find(
-      { userId: auth.userId, projectId: auth.projectId },
+      { userId: auth.userId, projectId: auth.projectId, deletedAt: null },
       { messages: 0, summary: 0 }
     )
       .sort({ updatedAt: -1 })
-      .limit(200)
       .lean()
       .exec()
     res.set('Cache-Control', 'private, no-store').json({ sessions: docs.map(toMeta) })
@@ -203,10 +197,12 @@ export async function getSession(req, res) {
   const sessionId = validateSessionId(req, res)
   if (!sessionId) return
   try {
+    await ensureSessionIndexes()
     const doc = await WorkbenchAiSession.findOne({
       userId: auth.userId,
       projectId: auth.projectId,
       sessionId,
+      deletedAt: null,
     })
       .lean()
       .exec()
@@ -234,6 +230,14 @@ export async function saveSession(req, res) {
   if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
     return res.status(400).json({ error: 'messages_required' })
   }
+  const revision = req.body?.revision ?? 0
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    return res.status(400).json({ error: 'invalid_revision' })
+  }
+  const mutationId = req.body?.mutationId
+  if (mutationId !== undefined && (typeof mutationId !== 'string' || !SESSION_ID_RE.test(mutationId))) {
+    return res.status(400).json({ error: 'invalid_mutation_id' })
+  }
 
   try {
     const messages = normalizeMessages(rawMessages)
@@ -241,15 +245,27 @@ export async function saveSession(req, res) {
       return res.status(400).json({ error: 'messages_required' })
     }
     const summary = normalizeSummary(req.body?.summary)
+    if (Buffer.byteLength(JSON.stringify({ messages, summary }), 'utf8') > MAX_PAYLOAD_BYTES) {
+      return res.status(413).json({ error: 'session_too_large' })
+    }
     const modelSelection =
       typeof req.body?.modelSelection === 'string' ? req.body.modelSelection.slice(0, 256) : ''
 
+    await ensureSessionIndexes()
     const existing = await WorkbenchAiSession.findOne(
       { userId: auth.userId, projectId: auth.projectId, sessionId },
-      { title: 1, titleManual: 1 }
+      { messages: 0, summary: 0 }
     )
       .lean()
       .exec()
+
+    if (existing?.deletedAt) return res.status(410).json({ error: 'session_deleted' })
+    if (mutationId && existing?.lastMutationId === mutationId && existing.revision === revision + 1) {
+      return res.set('Cache-Control', 'private, no-store').json({ session: toMeta(existing) })
+    }
+    if ((existing?.revision || 0) !== revision || (!existing && revision !== 0)) {
+      return res.status(409).json({ error: 'session_conflict' })
+    }
 
     let title
     let titleManual
@@ -266,7 +282,13 @@ export async function saveSession(req, res) {
 
     const now = new Date()
     const saved = await WorkbenchAiSession.findOneAndUpdate(
-      { userId: auth.userId, projectId: auth.projectId, sessionId },
+      {
+        userId: auth.userId,
+        projectId: auth.projectId,
+        sessionId,
+        deletedAt: null,
+        ...revisionFilter(revision),
+      },
       {
         $set: {
           title,
@@ -277,16 +299,20 @@ export async function saveSession(req, res) {
           messageCount: messages.length,
           preview: derivePreview(messages),
           updatedAt: now,
+          revision: revision + 1,
+          lastMutationId: mutationId || '',
         },
         $setOnInsert: {
           createdAt: now,
         },
       },
-      { upsert: true, new: true, lean: true }
+      { upsert: !existing, new: true, lean: true }
     ).exec()
 
+    if (!saved) return res.status(409).json({ error: 'session_conflict' })
     res.set('Cache-Control', 'private, no-store').json({ session: toMeta(saved) })
   } catch (err) {
+    if (err.code === 11000) return res.status(409).json({ error: 'session_conflict' })
     logger.error({ err, ...auth, sessionId }, 'Failed to save workbench AI session')
     res.status(500).json({ error: 'session_save_failed' })
   }
@@ -302,14 +328,25 @@ export async function renameSession(req, res) {
   if (!title) {
     return res.status(400).json({ error: 'title_required' })
   }
+  const revision = req.body?.revision
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
+    return res.status(400).json({ error: 'invalid_revision' })
+  }
 
   try {
+    await ensureSessionIndexes()
     const updated = await WorkbenchAiSession.findOneAndUpdate(
-      { userId: auth.userId, projectId: auth.projectId, sessionId },
-      { $set: { title: truncate(title, 120), titleManual: true } },
+      {
+        userId: auth.userId,
+        projectId: auth.projectId,
+        sessionId,
+        deletedAt: null,
+        ...(revision === undefined ? {} : revisionFilter(revision)),
+      },
+      { $set: { title: truncate(title, 120), titleManual: true }, $inc: { revision: 1 } },
       { new: true, lean: true }
     ).exec()
-    if (!updated) return res.status(404).json({ error: 'session_not_found' })
+    if (!updated) return res.status(revision === undefined ? 404 : 409).json({ error: 'session_not_found_or_changed' })
     res.set('Cache-Control', 'private, no-store').json({ session: toMeta(updated) })
   } catch (err) {
     logger.error({ err, ...auth, sessionId }, 'Failed to rename workbench AI session')
@@ -324,11 +361,25 @@ export async function deleteSession(req, res) {
   if (!sessionId) return
 
   try {
-    await WorkbenchAiSession.deleteOne({
-      userId: auth.userId,
-      projectId: auth.projectId,
-      sessionId,
-    }).exec()
+    await ensureSessionIndexes()
+    const filter = { userId: auth.userId, projectId: auth.projectId, sessionId }
+    const update = {
+      $set: {
+        deletedAt: new Date(),
+        messages: [],
+        summary: null,
+        title: '',
+        preview: '',
+        modelSelection: '',
+        messageCount: 0,
+        lastMutationId: '',
+      },
+      $inc: { revision: 1 },
+    }
+    await WorkbenchAiSession.updateOne(filter, update, { upsert: true }).exec().catch(error => {
+      if (error.code !== 11000) throw error
+      return WorkbenchAiSession.updateOne(filter, update).exec()
+    })
     res.sendStatus(204)
   } catch (err) {
     logger.error({ err, ...auth, sessionId }, 'Failed to delete workbench AI session')

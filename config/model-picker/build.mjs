@@ -58,10 +58,10 @@ const componentStart = bundle.lastIndexOf('const ', bundle.indexOf('new Mt.rL({a
 const anchor = 'var Sn=n(86574),En=n.n(Sn);'
 if (componentStart < insertion) throw new Error('Unexpected module layout')
 bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + read('/tmp/aya-picker/sessions.js') + '\n' + anchor)
-bundle = replaceOnce(bundle, 'function On(e){let{chatId:t,view:n}=e;', 'function On(e){let{chatId:t,view:n,initialMessages:_initMsgs,initialSummary:_initSum,onSessionSync:_onSync}=e;')
+bundle = replaceOnce(bundle, 'function On(e){let{chatId:t,view:n}=e;', 'function On(e){let{chatId:t,view:n,initialMessages:_initMsgs,initialSummary:_initSum,onSessionSync:_onSync,onSessionSaveStatus:_onSaveStatus}=e;')
 bundle = replaceOnce(bundle, '[v,_]=(0,C.useState)(null),w=(0,C.useRef)(null),', '[v,_]=(0,C.useState)(()=>_initSum||null),w=(0,C.useRef)(_initSum||null),')
 bundle = replaceOnce(bundle, '(0,Rt.Y_)({id:t,transport:P,', '(0,Rt.Y_)({id:t,messages:_initMsgs||[],transport:P,')
-bundle = replaceOnce(bundle, 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]);', 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]),useWorkbenchSessionSync({chatId:t,messages:B,summary:v,status:G,toolsRunning:S,initialMessages:_initMsgs,initialSummary:_initSum,onSync:_onSync});')
+bundle = replaceOnce(bundle, 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]);', 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]),useWorkbenchSessionSync({chatId:t,messages:B,summary:v,status:G,toolsRunning:S,initialMessages:_initMsgs,initialSummary:_initSum,onSync:_onSync,onSaveStatus:_onSaveStatus});')
 const pnStart = bundle.indexOf('function Pn(){')
 const pnEnd = bundle.indexOf('function Bn(){', pnStart)
 if (pnStart < 0 || pnEnd < 0 || pnEnd - pnStart > 2000) throw new Error('Unexpected AssistantPanel layout')
