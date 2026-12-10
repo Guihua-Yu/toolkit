@@ -184,7 +184,7 @@ function formatSessionTime(iso) {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunning, initialMessages, initialSummary, onSync, onSaveStatus }) {
+function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunning, initialMessages, initialSummary, onSync, onSaveStatus, onRuntimeStatus, isVisible = true, modelRef }) {
   const { projectId } = (0, W.Om)()
   const generationRef = C.useRef(sessionLoadGenerations.get(sessionMutationKey(projectId, chatId)) || 0)
   const lastSavedFp = C.useRef(sessionFingerprint(initialMessages, initialSummary))
@@ -211,7 +211,7 @@ function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunni
     persistSessionRequest(
       pid,
       sid,
-      { messages: normalized, summary: sum || null, modelSelection: workbenchSelection || '' },
+      { messages: normalized, summary: sum || null, modelSelection: modelRef?.current?.modelSelection || '' },
       { keepalive, generation: generationRef.current, onStatus: message => onSaveStatusRef.current?.(sid, message) }
     )
       .then(meta => {
@@ -233,9 +233,15 @@ function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunni
       })
   }, [])
 
+  const running = status === 'submitted' || status === 'streaming' || toolsRunning > 0
+  const runtimeTitle = messages?.find(message => message.role === 'user')?.parts?.find(part => part.type === 'text')?.text?.slice(0, 120) || 'New conversation'
+  C.useEffect(() => {
+    onRuntimeStatus?.(chatId, { running, title: runtimeTitle, messageCount: messages?.length || 0 })
+  }, [chatId, running, runtimeTitle, messages?.length, onRuntimeStatus])
+
   C.useEffect(() => {
     if (!projectId || !chatId || !messages || messages.length === 0) return
-    if (!deletedSessionKeys.has(sessionMutationKey(projectId, chatId))) setLastSessionId(projectId, chatId)
+    if (isVisible && !deletedSessionKeys.has(sessionMutationKey(projectId, chatId))) setLastSessionId(projectId, chatId)
     const userCount = countUserMessages(messages)
     const settled = (status === 'ready' || status === 'error') && toolsRunning === 0
     const newUserTurn = status === 'submitted' && userCount > lastSavedUserCount.current
@@ -246,7 +252,7 @@ function useWorkbenchSessionSync({ chatId, messages, summary, status, toolsRunni
       timerRef.current = null
       flushSave(false)
     }, newUserTurn ? 50 : delay)
-  }, [projectId, chatId, messages, summary, status, toolsRunning, flushSave])
+  }, [projectId, chatId, messages, summary, status, toolsRunning, flushSave, isVisible])
 
   C.useEffect(() => {
     const onUnload = () => {
@@ -268,6 +274,7 @@ function WorkbenchSessionsDrawer({
   loadingSessionId,
   error,
   activeSessionId,
+  runtimeStates = {},
   onSelect,
   onNewChat,
   onRename,
@@ -505,6 +512,7 @@ function WorkbenchSessionsDrawer({
               })
             : filtered.map(session => {
                 const isActive = session.sessionId === activeSessionId
+                const isRunning = Boolean(runtimeStates[session.sessionId]?.running)
                 const isEditing = editingId === session.sessionId
                 const isConfirming = confirmDeleteId === session.sessionId
                 const isLoadingThis = loadingSessionId === session.sessionId
@@ -619,7 +627,20 @@ function WorkbenchSessionsDrawer({
                                             border: `1px solid var(--link-ui-themed, #138a07)`,
                                             color: 'var(--link-ui-themed, #138a07)',
                                           },
-                                          children: 'Active',
+                                          children: 'Viewing',
+                                        }),
+                                      isRunning &&
+                                        I.jsx('span', {
+                                          role: 'status',
+                                          style: {
+                                            flexShrink: 0,
+                                            fontSize: 10,
+                                            padding: '1px 5px',
+                                            borderRadius: 99,
+                                            color: 'var(--content-info, #2463a6)',
+                                            border: '1px solid currentColor',
+                                          },
+                                          children: 'Running',
                                         }),
                                     ],
                                   }),
@@ -666,9 +687,9 @@ function WorkbenchSessionsDrawer({
                                   }),
                                   I.jsx('button', {
                                     type: 'button',
-                                    title: 'Delete session',
+                                    title: isRunning ? 'Stop this session before deleting it' : 'Delete session',
                                     'aria-label': `Delete ${session.title}`,
-                                    disabled: isBusy,
+                                    disabled: isBusy || isRunning,
                                     onClick: event => {
                                       event.stopPropagation()
                                       setEditingId(null)
@@ -749,6 +770,8 @@ function WorkbenchAssistantPanel() {
     summary: null,
   }))
   const [restoring, setRestoring] = C.useState(() => Boolean(getLastSessionId(projectId)))
+  const [mountedSessions, setMountedSessions] = C.useState(() => [activeSession])
+  const [runtimeStates, setRuntimeStates] = C.useState({})
   const [sessionsOpen, setSessionsOpen] = C.useState(false)
   const [sessions, setSessions] = C.useState([])
   const [listLoading, setListLoading] = C.useState(false)
@@ -759,6 +782,19 @@ function WorkbenchAssistantPanel() {
   const openRequestRef = C.useRef(0)
   const projectIdRef = C.useRef(projectId)
   projectIdRef.current = projectId
+
+  const activateSession = C.useCallback(session => {
+    setMountedSessions(previous => {
+      if (previous.some(item => item.mountKey === session.mountKey && item.projectId === session.projectId)) return previous
+      return [...previous.filter(item => item.projectId === session.projectId && item.id !== session.id), session]
+    })
+    setActiveSession(session)
+  }, [])
+
+  const handleRuntimeStatus = C.useCallback((sessionId, state) => {
+    if (projectIdRef.current !== projectId) return
+    setRuntimeStates(previous => ({ ...previous, [sessionId]: state }))
+  }, [projectId])
 
   const handleSaveStatus = C.useCallback((sessionId, message) => {
     if (projectIdRef.current !== projectId) return
@@ -794,11 +830,16 @@ function WorkbenchAssistantPanel() {
     setLoadingSessionId(null)
     setSessions([])
     setSaveErrors({})
+    setRuntimeStates({})
+    const nextId = (0, Lt.A)()
+    const emptySession = { projectId, id: nextId, mountKey: nextId, messages: [], summary: null }
     setActiveSession(previous => {
       if (previous.projectId === projectId) return previous
-      const nextId = (0, Lt.A)()
-      return { projectId, id: nextId, mountKey: nextId, messages: [], summary: null }
+      return emptySession
     })
+    setMountedSessions(previous => previous.some(item => item.projectId === projectId)
+      ? previous.filter(item => item.projectId === projectId)
+      : [emptySession])
     if (!projectId) {
       setRestoring(false)
       return
@@ -815,12 +856,13 @@ function WorkbenchAssistantPanel() {
         try {
           const detail = await fetchSessionDetail(projectId, savedId, controller.signal, () => !userSwitchedRef.current)
           if (!controller.signal.aborted && !userSwitchedRef.current && detail) {
-            setActiveSession({
+            activateSession({
               projectId,
               id: detail.sessionId,
               mountKey: `${detail.sessionId}-${Date.now()}`,
               messages: detail.messages || [],
               summary: detail.summary || null,
+              modelSelection: detail.modelSelection,
             })
           } else if (!controller.signal.aborted && !userSwitchedRef.current && !detail) {
             setLastSessionId(projectId, '')
@@ -833,7 +875,7 @@ function WorkbenchAssistantPanel() {
     })()
 
     return () => controller.abort()
-  }, [projectId, refreshSessions])
+  }, [projectId, refreshSessions, activateSession])
 
   const handleSessionSync = C.useCallback(meta => {
     if (!meta?.sessionId) return
@@ -853,15 +895,18 @@ function WorkbenchAssistantPanel() {
     setSessionsOpen(false)
     setRestoring(false)
     const nextId = (0, Lt.A)()
-    setActiveSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
-  }, [projectId])
+    activateSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
+  }, [projectId, activateSession])
 
   const openSession = C.useCallback(
     async sessionId => {
       if (!projectId) return
       userSwitchedRef.current = true
       const requestId = ++openRequestRef.current
-      if (sessionId === activeSession.id && !restoring && !saveErrors[sessionId]) {
+      const mounted = mountedSessions.find(session => session.projectId === projectId && session.id === sessionId)
+      if (mounted && !restoring && (!saveErrors[sessionId] || runtimeStates[sessionId]?.running)) {
+        activateSession(mounted)
+        setLastSessionId(projectId, sessionId)
         setLoadingSessionId(null)
         setSessionsOpen(false)
         return
@@ -879,12 +924,13 @@ function WorkbenchAssistantPanel() {
         setLastSessionId(projectId, detail.sessionId)
         handleSaveStatus(sessionId, '')
         setRestoring(false)
-        setActiveSession({
+        activateSession({
           projectId,
           id: detail.sessionId,
           mountKey: `${detail.sessionId}-${Date.now()}`,
           messages: detail.messages || [],
           summary: detail.summary || null,
+          modelSelection: detail.modelSelection,
         })
         setSessionsOpen(false)
       } catch {
@@ -893,7 +939,7 @@ function WorkbenchAssistantPanel() {
         if (requestId === openRequestRef.current) setLoadingSessionId(null)
       }
     },
-    [projectId, activeSession.id, restoring, saveErrors, handleSaveStatus]
+    [projectId, mountedSessions, restoring, saveErrors, runtimeStates, handleSaveStatus, activateSession]
   )
 
   const handleRename = C.useCallback(
@@ -910,18 +956,25 @@ function WorkbenchAssistantPanel() {
   const handleDelete = C.useCallback(
     async sessionId => {
       if (!projectId) return
+      if (runtimeStates[sessionId]?.running) throw new Error('Stop this session before deleting it.')
       await deleteSessionRequest(projectId, sessionId)
       openRequestRef.current++
       setLoadingSessionId(null)
       handleSaveStatus(sessionId, '')
       setSessions(prev => prev.filter(item => item.sessionId !== sessionId))
+      setMountedSessions(previous => previous.filter(item => item.id !== sessionId))
+      setRuntimeStates(previous => {
+        const next = { ...previous }
+        delete next[sessionId]
+        return next
+      })
       if (sessionId === activeSession.id) {
         setLastSessionId(projectId, '')
         const nextId = (0, Lt.A)()
-        setActiveSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
+        activateSession({ projectId, id: nextId, mountKey: nextId, messages: [], summary: null })
       }
     },
-    [projectId, activeSession.id, handleSaveStatus]
+    [projectId, activeSession.id, runtimeStates, handleSaveStatus, activateSession]
   )
 
   const toggleSessions = C.useCallback(() => {
@@ -986,25 +1039,34 @@ function WorkbenchAssistantPanel() {
                 style: { color: 'var(--content-secondary-themed, GrayText)', fontSize: 'var(--font-size-02)' },
                 children: 'Restoring session…',
               })
-            : I.jsx(
-                On,
-                {
-                  chatId: activeSession.id,
-                  view,
-                  initialMessages: activeSession.messages,
-                  initialSummary: activeSession.summary,
-                  onSessionSync: handleSessionSync,
-                  onSessionSaveStatus: handleSaveStatus,
-                },
-                activeSession.mountKey
-              ),
+            : null,
+          mountedSessions.filter(session => session.projectId === projectId).map(session => I.jsx('div', {
+            'data-session-id': session.id,
+            hidden: restoring || session.id !== activeSession.id,
+            inert: restoring || session.id !== activeSession.id || sessionsOpen ? '' : undefined,
+            style: { display: restoring || session.id !== activeSession.id ? 'none' : 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
+            children: I.jsx(On, {
+              chatId: session.id,
+              view,
+              initialMessages: session.messages,
+              initialSummary: session.summary,
+              initialModelSelection: session.modelSelection,
+              onSessionSync: handleSessionSync,
+              onSessionSaveStatus: handleSaveStatus,
+              onSessionRuntimeStatus: handleRuntimeStatus,
+              sessionVisible: !restoring && session.id === activeSession.id,
+            }),
+          }, session.mountKey)),
           sessionsOpen &&
             I.jsx(WorkbenchSessionsDrawer, {
-              sessions,
+              sessions: [...sessions, ...Object.entries(runtimeStates)
+                .filter(([sessionId, state]) => state.messageCount > 0 && !sessions.some(session => session.sessionId === sessionId))
+                .map(([sessionId, state]) => ({ sessionId, title: state.title, messageCount: state.messageCount }))],
               loading: listLoading,
               loadingSessionId,
               error: listError,
               activeSessionId: activeSession.id,
+              runtimeStates,
               onSelect: openSession,
               onNewChat: startNewChat,
               onRename: handleRename,

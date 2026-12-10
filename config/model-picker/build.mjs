@@ -58,10 +58,11 @@ const componentStart = bundle.lastIndexOf('const ', bundle.indexOf('new Mt.rL({a
 const anchor = 'var Sn=n(86574),En=n.n(Sn);'
 if (componentStart < insertion) throw new Error('Unexpected module layout')
 bundle = replaceOnce(bundle, anchor, read('/tmp/aya-picker/picker.js') + '\n' + read('/tmp/aya-picker/sessions.js') + '\n' + anchor)
-bundle = replaceOnce(bundle, 'function On(e){let{chatId:t,view:n}=e;', 'function On(e){let{chatId:t,view:n,initialMessages:_initMsgs,initialSummary:_initSum,onSessionSync:_onSync,onSessionSaveStatus:_onSaveStatus}=e;')
+bundle = replaceOnce(bundle, 'function On(e){let{chatId:t,view:n}=e;', 'function On(e){let{chatId:t,view:n,initialMessages:_initMsgs,initialSummary:_initSum,initialModelSelection:_initModel,onSessionSync:_onSync,onSessionSaveStatus:_onSaveStatus,onSessionRuntimeStatus:_onRuntime,sessionVisible:_sessionVisible}=e;const _sessionModelRef=C.useRef({modelSelection:(_initModel??workbenchSelection)||undefined,reasoningEffort:workbenchEfforts.get(_initModel??workbenchSelection)||undefined});')
 bundle = replaceOnce(bundle, '[v,_]=(0,C.useState)(null),w=(0,C.useRef)(null),', '[v,_]=(0,C.useState)(()=>_initSum||null),w=(0,C.useRef)(_initSum||null),')
 bundle = replaceOnce(bundle, '(0,Rt.Y_)({id:t,transport:P,', '(0,Rt.Y_)({id:t,messages:_initMsgs||[],transport:P,')
-bundle = replaceOnce(bundle, 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]);', 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]),useWorkbenchSessionSync({chatId:t,messages:B,summary:v,status:G,toolsRunning:S,initialMessages:_initMsgs,initialSummary:_initSum,onSync:_onSync,onSaveStatus:_onSaveStatus});')
+bundle = replaceOnce(bundle, 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]);', 'V=(0,C.useRef)(q);V.current=q,(0,C.useEffect)(()=>()=>{V.current()},[]),useWorkbenchSessionSync({chatId:t,messages:B,summary:v,status:G,toolsRunning:S,initialMessages:_initMsgs,initialSummary:_initSum,onSync:_onSync,onSaveStatus:_onSaveStatus,onRuntimeStatus:_onRuntime,isVisible:_sessionVisible,modelRef:_sessionModelRef});')
+bundle = replaceOnce(bundle, 'if(!M)return;j(!1),N.current=!1,', 'if(!M)return;_sessionModelRef.current={modelSelection:workbenchSelection||undefined,reasoningEffort:workbenchEfforts.get(workbenchSelection)||undefined};j(!1),N.current=!1,')
 const pnStart = bundle.indexOf('function Pn(){')
 const pnEnd = bundle.indexOf('function Bn(){', pnStart)
 if (pnStart < 0 || pnEnd < 0 || pnEnd - pnStart > 2000) throw new Error('Unexpected AssistantPanel layout')
@@ -71,7 +72,7 @@ const assistantEntry = '{key:"workbench-api",title:"AI assistant",icon:"auto_awe
 bundle = replaceOnce(bundle, settingsAnchor, settingsAnchor.replace(';return', `;if((0,ut.A)("ol-ExposedSettings")?.aiAvailable){const accountIndex=r.findIndex(entry=>entry.key==="account_settings");r=r.slice();r.splice(accountIndex<0?r.length:accountIndex,0,${assistantEntry})}return`))
 const settingsButtonIcon = 'as:"button",children:[(0,I.jsx)(Pe.A,{className:"ide-settings-tab-link-icon",type:t.icon,unfilled:!0})'
 bundle = replaceOnce(bundle, settingsButtonIcon, settingsButtonIcon.replace('unfilled:!0', 'unfilled:t.key!=="workbench-api"'))
-bundle = replaceOnce(bundle, 'messageId:s,messages:n.slice(o)', 'messageId:s,modelSelection:workbenchSelection||undefined,reasoningEffort:workbenchEfforts.get(workbenchSelection)||undefined,messages:n.slice(o)')
+bundle = replaceOnce(bundle, 'messageId:s,messages:n.slice(o)', 'messageId:s,...(_sessionModelRef.current||{}),messages:n.slice(o)')
 new Script(bundle)
 const name = `ide-${createHash('sha256').update(bundle).digest('hex').slice(0, 20)}.js`
 writeFileSync('public/js/pages/' + name, bundle)

@@ -181,10 +181,12 @@ function WorkbenchModelPicker({ disabled }) {
     }
     const changed = event => { sync(event.detail); setDefaults(event.detail) }
     const saved = event => setDefaults(event.detail)
+    const selectionChanged = () => setChoice(workbenchSelection)
     window.addEventListener('workbench-default-model-changed', saved)
     window.addEventListener('workbench-api-changed', changed)
+    window.addEventListener('workbench-model-changed', selectionChanged)
     readModelDirectory(abort.signal).then(data => { if (!abort.signal.aborted) { sync(data); setDefaults(current => current || data) } }).catch(() => {})
-    return () => { abort.abort(); window.removeEventListener('workbench-api-changed', changed); window.removeEventListener('workbench-default-model-changed', saved) }
+    return () => { abort.abort(); window.removeEventListener('workbench-api-changed', changed); window.removeEventListener('workbench-default-model-changed', saved); window.removeEventListener('workbench-model-changed', selectionChanged) }
   }, [])
   const defaultLabel = defaults?.defaultModel ? `Default model (${defaults.defaultModel})` : 'Default model'
   const options = [...(!directory || directory.source.key === 'gateway' ? [{ key: '', label: defaultLabel, defaultLevel:defaults?.defaultEffort }] : []), ...(directory?.models || [])]
@@ -235,6 +237,7 @@ function WorkbenchModelPicker({ disabled }) {
     closeLevels()
     workbenchSelection = key
     setChoice(key)
+    window.dispatchEvent(new Event('workbench-model-changed'))
     try { localStorage.setItem(pickerStorageKey, key) } catch {}
     menu.current.hidePopover()
     trigger.current.focus()
